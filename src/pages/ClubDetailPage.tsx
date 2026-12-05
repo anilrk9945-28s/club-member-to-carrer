@@ -13,7 +13,7 @@ export function ClubDetailPage() {
     recommendationStatuses,
     selectedClubId,
     navigate,
-    pushToast,
+    expressPositionInterest,
   } = useApp();
 
   const club = clubs.find((c) => c.id === selectedClubId) || clubs[0];
@@ -134,12 +134,7 @@ export function ClubDetailPage() {
                       {currentUser?.role === 'student' && pos.status === 'open' && (
                         <button
                           type="button"
-                          onClick={() =>
-                            pushToast(
-                              'success',
-                              `Interest expressed for ${pos.title} in ${club.name}. ${club.headName} can review your verified portfolio.`
-                            )
-                          }
+                          onClick={() => expressPositionInterest(pos.id)}
                           className="px-4 py-2 rounded-xl text-xs font-nav font-semibold text-white cc-active-gradient hover:brightness-110 transition-all cursor-pointer whitespace-nowrap shrink-0"
                         >
                           Express Interest

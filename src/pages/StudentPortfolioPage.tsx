@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ALL_SKILLS } from '../data/mockData';
-import { simulateNetworkDelay } from '../services/api';
 import { SkillTag, TalentProof } from '../types';
 
 interface StudentPortfolioPageProps {
@@ -87,7 +86,7 @@ export function StudentPortfolioPage({ initialFocus = 'profile' }: StudentPortfo
     });
   };
 
-  const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -95,7 +94,7 @@ export function StudentPortfolioPage({ initialFocus = 'profile' }: StudentPortfo
       return;
     }
     const url = URL.createObjectURL(file);
-    updateCurrentUserProfile({ avatarUrl: url });
+    await updateCurrentUserProfile({ avatarUrl: url, avatarFile: file });
   };
 
   const handleCertUpload = async (e: React.FormEvent) => {
@@ -109,8 +108,7 @@ export function StudentPortfolioPage({ initialFocus = 'profile' }: StudentPortfo
       return;
     }
     setCertBusy(true);
-    await simulateNetworkDelay(420);
-    uploadProof({
+    await uploadProof({
       type: 'certificate',
       title: certTitle,
       organization: certOrg,
@@ -118,6 +116,7 @@ export function StudentPortfolioPage({ initialFocus = 'profile' }: StudentPortfo
       fileName: certFile.name,
       fileUrl: certPreviewUrl,
       fileMime: certFile.type,
+      file: certFile,
     });
     setCertTitle('');
     setCertOrg('');
@@ -137,8 +136,7 @@ export function StudentPortfolioPage({ initialFocus = 'profile' }: StudentPortfo
       return;
     }
     setVidBusy(true);
-    await simulateNetworkDelay(480);
-    uploadProof({
+    await uploadProof({
       type: 'video',
       title: vidTitle,
       description: vidDesc,
@@ -146,6 +144,7 @@ export function StudentPortfolioPage({ initialFocus = 'profile' }: StudentPortfo
       fileName: vidFile.name,
       fileUrl: vidPreviewUrl,
       fileMime: vidFile.type,
+      file: vidFile,
     });
     setVidTitle('');
     setVidDesc('');
@@ -165,14 +164,14 @@ export function StudentPortfolioPage({ initialFocus = 'profile' }: StudentPortfo
       return;
     }
     setAudBusy(true);
-    await simulateNetworkDelay(420);
-    uploadProof({
+    await uploadProof({
       type: 'audio',
       title: audTitle,
       skillTag: audSkill,
       fileName: audFile.name,
       fileUrl: audPreviewUrl,
       fileMime: audFile.type,
+      file: audFile,
     });
     setAudTitle('');
     setAudFile(null);

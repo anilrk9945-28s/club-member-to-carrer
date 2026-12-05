@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   INITIAL_ACTIVITIES,
   INITIAL_CLUBS,
@@ -9,6 +9,13 @@ import {
   INITIAL_RECOMMENDATION_STATUSES,
   INITIAL_USERS,
 } from '../data/mockData';
+import {
+  backendApi,
+  clearProtectedBlobCache,
+  fetchProtectedBlobUrl,
+  getAuthToken,
+  setAuthToken,
+} from '../services/api';
 import {
   canViewerAccessProof,
   getClubRecommendedStudents,
@@ -36,6 +43,7 @@ import {
 interface SignupInput {
   name: string;
   email: string;
+  password?: string;
   role: UserRole;
   year?: string;
   department?: string;
@@ -51,6 +59,7 @@ interface UploadProofInput {
   fileName: string;
   fileUrl?: string;
   fileMime?: string;
+  file?: File;
 }
 
 interface ClubInput {
@@ -98,41 +107,43 @@ interface AppContextValue {
   toasts: ToastMessage[];
   setGlobalSearch: (q: string) => void;
   navigate: (page: AppPage, opts?: { clubId?: string; studentId?: string }) => void;
-  loginAsDemo: (role: UserRole, specificUserId?: string) => void;
-  loginWithEmail: (email: string) => { ok: boolean; error?: string };
-  signupUser: (input: SignupInput) => { ok: boolean; error?: string };
+  loginAsDemo: (role: UserRole, specificUserId?: string) => Promise<void>;
+  loginWithEmail: (
+    email: string,
+    password?: string,
+    rememberMe?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+  signupUser: (input: SignupInput) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
-  updateCurrentUserProfile: (patch: Partial<User>) => void;
-  toggleSkillTag: (skill: SkillTag) => void;
-  uploadProof: (input: UploadProofInput) => void;
-  deleteProof: (proofId: string) => void;
-  verifyProof: (proofId: string, status: VerificationStatus) => void;
+  updateCurrentUserProfile: (patch: Partial<User> & { avatarFile?: File }) => Promise<void>;
+  toggleSkillTag: (skill: SkillTag) => Promise<void>;
+  uploadProof: (input: UploadProofInput) => Promise<void>;
+  deleteProof: (proofId: string) => Promise<void>;
+  verifyProof: (proofId: string, status: VerificationStatus) => Promise<void>;
   updateRecommendationStatus: (
     studentId: string,
     clubId: string,
     status: RecommendationStatus
-  ) => void;
-  markStudentReviewed: (studentId: string, clubId: string) => void;
-  toggleEventRegistration: (eventId: string) => void;
-  markNotificationRead: (notifId: string) => void;
-  markAllNotificationsRead: () => void;
-  clearReadNotifications: () => void;
-  // Admin CRUD
-  saveClub: (input: ClubInput, editClubId?: string) => void;
-  deleteClub: (clubId: string) => void;
+  ) => Promise<void>;
+  markStudentReviewed: (studentId: string, clubId: string) => Promise<void>;
+  toggleEventRegistration: (eventId: string) => Promise<void>;
+  markNotificationRead: (notifId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  clearReadNotifications: () => Promise<void>;
+  saveClub: (input: ClubInput, editClubId?: string) => Promise<void>;
+  deleteClub: (clubId: string) => Promise<void>;
   savePosition: (
     clubId: string,
     title: string,
     description: string,
     status: PositionStatus,
     editPositionId?: string
-  ) => void;
-  deletePosition: (positionId: string) => void;
-  saveEvent: (input: EventInput, editEventId?: string) => void;
-  deleteEvent: (eventId: string) => void;
-  // Privacy-safe proof getter
+  ) => Promise<void>;
+  deletePosition: (positionId: string) => Promise<void>;
+  saveEvent: (input: EventInput, editEventId?: string) => Promise<void>;
+  deleteEvent: (eventId: string) => Promise<void>;
   getAuthorizedProofsForStudent: (studentId: string) => TalentProof[];
-  // Toast
+  expressPositionInterest: (positionId: string) => Promise<void>;
   pushToast: (type: ToastMessage['type'], message: string) => void;
   dismissToast: (id: string) => void;
 }
@@ -143,6 +154,18 @@ function makeInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+async function resolveProtectedProofUrls(proofList: TalentProof[]): Promise<TalentProof[]> {
+  return Promise.all(
+    proofList.map(async (p) => {
+      if (p.fileUrl && p.fileUrl.startsWith('/api/proofs/')) {
+        const blobUrl = await fetchProtectedBlobUrl(p.fileUrl);
+        return blobUrl ? { ...p, fileUrl: blobUrl } : p;
+      }
+      return p;
+    })
+  );
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -188,6 +211,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return 'admin_overview';
   };
 
+  const syncFromBackend = useCallback(async (navigateToDashboard = false) => {
+    const res = await backendApi.getBootstrap();
+    if (!res.ok || !res.data) return false;
+
+    const data = res.data;
+    setClubs(data.clubs);
+    setPositions(data.positions);
+    setEvents(data.events);
+
+    if (data.currentUser) {
+      setUsers(data.users.length > 0 ? data.users : [data.currentUser]);
+      setCurrentUserId(data.currentUser.id);
+      const resolvedProofs = await resolveProtectedProofUrls(data.proofs);
+      setProofs(resolvedProofs);
+      setNotifications(data.notifications);
+      setActivities(data.activities);
+      setRecommendationStatuses(data.recommendationStatuses);
+      setReviewedStudentIds(data.reviewedStudentIds);
+      if (navigateToDashboard) {
+        setPage(defaultDashboardForRole(data.currentUser.role));
+      }
+    } else if (getAuthToken()) {
+      setAuthToken(null);
+      setCurrentUserId(null);
+    }
+    return true;
+  }, []);
+
+  useEffect(() => {
+    syncFromBackend(Boolean(getAuthToken()));
+  }, [syncFromBackend]);
+
   const navigate = (nextPage: AppPage, opts?: { clubId?: string; studentId?: string }) => {
     if (opts?.clubId) setSelectedClubId(opts.clubId);
     if (opts?.studentId) setSelectedStudentId(opts.studentId);
@@ -195,231 +250,161 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const loginAsDemo = (role: UserRole, specificUserId?: string) => {
-    const target = specificUserId
-      ? users.find((u) => u.id === specificUserId)
-      : users.find((u) => u.role === role);
-    if (!target) return;
-    setCurrentUserId(target.id);
-    setPage(defaultDashboardForRole(target.role));
+  const loginAsDemo = async (role: UserRole, specificUserId?: string) => {
+    clearProtectedBlobCache();
+    const res = await backendApi.demoLogin(role, specificUserId);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Could not sign into demo account.');
+      return;
+    }
+    setAuthToken(res.data.token, true);
+    await syncFromBackend(true);
     setGlobalSearch('');
-    pushToast('success', `Signed in as ${target.name} (${role.replace('_', ' ')})`);
+    pushToast('success', `Signed in as ${res.data.user.name} (${role.replace('_', ' ')})`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const loginWithEmail = (email: string) => {
-    const normalized = email.trim().toLowerCase();
-    const matched = users.find((u) => u.email.toLowerCase() === normalized);
-    if (!matched) {
-      return {
-        ok: false,
-        error:
-          'No demo account matches that email. Try aarav.mehta@campus.edu, riya.dance@campus.edu, admin@campus.edu, or click a Demo Account button below.',
-      };
+  const loginWithEmail = async (
+    email: string,
+    password = '',
+    rememberMe = true
+  ): Promise<{ ok: boolean; error?: string }> => {
+    clearProtectedBlobCache();
+    const res = await backendApi.login(email.trim().toLowerCase(), password);
+    if (!res.ok || !res.data) {
+      return { ok: false, error: res.error || 'Invalid email or password.' };
     }
-    setCurrentUserId(matched.id);
-    setPage(defaultDashboardForRole(matched.role));
+    setAuthToken(res.data.token, rememberMe);
+    await syncFromBackend(true);
     setGlobalSearch('');
-    pushToast('success', `Welcome back, ${matched.name}!`);
+    pushToast('success', `Welcome back, ${res.data.user.name}!`);
     return { ok: true };
   };
 
-  const signupUser = (input: SignupInput) => {
-    const normalized = input.email.trim().toLowerCase();
-    if (users.some((u) => u.email.toLowerCase() === normalized)) {
-      return { ok: false, error: 'An account with this email already exists. Please log in instead.' };
-    }
-    const newId = `${input.role === 'student' ? 'stu' : input.role === 'club_head' ? 'head' : 'admin'}-${Date.now()}`;
-    const newUser: User = {
-      id: newId,
+  const signupUser = async (input: SignupInput): Promise<{ ok: boolean; error?: string }> => {
+    clearProtectedBlobCache();
+    const res = await backendApi.register({
       name: input.name.trim(),
-      email: normalized,
+      email: input.email.trim().toLowerCase(),
+      password: input.password || 'campus2026',
       role: input.role,
-      year: input.role === 'student' ? input.year || '1st Year' : undefined,
-      department: input.department || 'Computer Science & Engineering',
-      college: input.college || 'Pacific Institute of Technology',
-      bio:
-        input.role === 'student'
-          ? 'New student on Club Connect exploring campus clubs and opportunities.'
-          : 'Campus organization leader on Club Connect.',
-      avatarInitials: makeInitials(input.name),
-      avatarAccent: 'from-[#0b8a78] to-[#0284c7]',
-      skills: input.role === 'student' ? ['Coding', 'Leadership'] : ['Leadership'],
-      interests: input.role === 'student' ? ['Coding', 'Leadership'] : ['Leadership'],
-      managedClubId: input.role === 'club_head' ? 'club-dance' : undefined,
-    };
-    setUsers((prev) => [...prev, newUser]);
-    setCurrentUserId(newId);
-    setNotifications((prev) => [
-      {
-        id: `notif-welcome-${Date.now()}`,
-        userId: newId,
-        type: 'recommendation',
-        title: 'Welcome to Club Connect',
-        message:
-          input.role === 'student'
-            ? 'Add your skills and upload verified talent proofs to unlock accurate club match scores.'
-            : 'Your campus portal is ready. Review incoming matches and manage your workspace.',
-        createdAt: 'Just now',
-        isRead: false,
-        targetPage: input.role === 'student' ? 'student_profile' : defaultDashboardForRole(input.role),
-      },
-      ...prev,
-    ]);
-    setPage(defaultDashboardForRole(input.role));
-    pushToast('success', `Account created for ${newUser.name}`);
+      year: input.year,
+      department: input.department,
+      college: input.college,
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, error: res.error || 'Could not create account.' };
+    }
+    setAuthToken(res.data.token, true);
+    await syncFromBackend(true);
+    pushToast('success', `Account created for ${res.data.user.name}`);
     return { ok: true };
   };
 
   const logout = () => {
+    setAuthToken(null);
+    clearProtectedBlobCache();
     setCurrentUserId(null);
     setPage('landing');
     setGlobalSearch('');
     pushToast('info', 'You have been signed out.');
   };
 
-  const updateCurrentUserProfile = (patch: Partial<User>) => {
+  const updateCurrentUserProfile = async (patch: Partial<User> & { avatarFile?: File }) => {
     if (!currentUserId) return;
-    setUsers((prev) =>
-      prev.map((u) => {
-        if (u.id !== currentUserId) return u;
-        const nextName = patch.name ?? u.name;
-        return {
-          ...u,
-          ...patch,
-          avatarInitials: patch.name ? makeInitials(nextName) : u.avatarInitials,
-        };
-      })
-    );
+    if (patch.avatarFile) {
+      const avatarRes = await backendApi.uploadAvatar(patch.avatarFile);
+      if (!avatarRes.ok || !avatarRes.data) {
+        pushToast('error', avatarRes.error || 'Failed to upload profile photo.');
+        return;
+      }
+      setUsers((prev) =>
+        prev.map((u) => (u.id === currentUserId ? avatarRes.data!.user : u))
+      );
+      pushToast('success', 'Profile photo updated.');
+      return;
+    }
+
+    const res = await backendApi.updateProfile(patch);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Failed to save profile details.');
+      return;
+    }
+    setUsers((prev) => prev.map((u) => (u.id === currentUserId ? res.data!.user : u)));
     pushToast('success', 'Profile details saved.');
   };
 
-  const toggleSkillTag = (skill: SkillTag) => {
+  const toggleSkillTag = async (skill: SkillTag) => {
     if (!currentUserId) return;
-    setUsers((prev) =>
-      prev.map((u) => {
-        if (u.id !== currentUserId) return u;
-        const exists = u.skills.includes(skill);
-        const nextSkills = exists ? u.skills.filter((s) => s !== skill) : [...u.skills, skill];
-        return { ...u, skills: nextSkills, interests: nextSkills };
-      })
-    );
+    const res = await backendApi.toggleSkill(skill);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Failed to update skill.');
+      return;
+    }
+    setUsers((prev) => prev.map((u) => (u.id === currentUserId ? res.data!.user : u)));
   };
 
-  const uploadProof = (input: UploadProofInput) => {
+  const uploadProof = async (input: UploadProofInput) => {
     if (!currentUser) return;
-    const newProof: TalentProof = {
-      id: `proof-${Date.now()}`,
-      userId: currentUser.id,
+    const res = await backendApi.uploadProof({
       type: input.type,
       title: input.title.trim(),
       skillTag: input.skillTag,
       organization: input.organization?.trim(),
       description: input.description?.trim(),
       fileName: input.fileName,
-      fileUrl: input.fileUrl,
       fileMime: input.fileMime,
-      uploadedAt: new Date().toISOString().slice(0, 10),
-      status: 'pending',
+      file: input.file,
+    });
+
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Failed to upload talent proof.');
+      return;
+    }
+
+    const uploaded = res.data.proof;
+    const displayProof: TalentProof = {
+      ...uploaded,
+      fileUrl: input.fileUrl || (await fetchProtectedBlobUrl(uploaded.fileUrl)) || uploaded.fileUrl,
     };
-    setProofs((prev) => [newProof, ...prev]);
 
-    // Ensure student has the skill added if not already present
-    if (!currentUser.skills.includes(input.skillTag)) {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === currentUser.id
-            ? {
-                ...u,
-                skills: [...u.skills, input.skillTag],
-                interests: [...u.interests, input.skillTag],
-              }
-            : u
-        )
-      );
-    }
-
-    setActivities((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        userId: currentUser.id,
-        title: `${input.type === 'certificate' ? 'Certificate' : input.type === 'video' ? 'Talent video' : 'Voice recording'} uploaded`,
-        detail: `"${newProof.title}" (${input.skillTag}) submitted for Admin verification.`,
-        timestamp: 'Just now',
-        category: 'proof',
-      },
-      ...prev,
-    ]);
-
-    // Notify admin of new submission
-    const admins = users.filter((u) => u.role === 'admin');
-    if (admins.length > 0) {
-      setNotifications((prev) => [
-        ...admins.map((admin) => ({
-          id: `notif-admin-${Date.now()}-${admin.id}`,
-          userId: admin.id,
-          type: 'new_submission' as const,
-          title: 'New talent proof submitted',
-          message: `${currentUser.name} uploaded "${newProof.title}" under ${input.skillTag}.`,
-          createdAt: 'Just now',
-          isRead: false,
-          targetPage: 'admin_verify' as AppPage,
-        })),
-        ...prev,
-      ]);
-    }
-
-    pushToast('success', `"${newProof.title}" uploaded and queued for Admin verification.`);
+    setProofs((prev) => [displayProof, ...prev]);
+    setUsers((prev) =>
+      prev.map((u) => (u.id === currentUser.id ? res.data!.user : u))
+    );
+    await syncFromBackend(false);
+    pushToast('success', `"${uploaded.title}" uploaded and queued for Admin verification.`);
   };
 
-  const deleteProof = (proofId: string) => {
+  const deleteProof = async (proofId: string) => {
+    const res = await backendApi.deleteProof(proofId);
+    if (!res.ok) {
+      pushToast('error', res.error || 'Could not remove proof.');
+      return;
+    }
     setProofs((prev) => prev.filter((p) => p.id !== proofId));
     pushToast('info', 'Talent proof removed from your portfolio.');
   };
 
-  const verifyProof = (proofId: string, status: VerificationStatus) => {
-    const target = proofs.find((p) => p.id === proofId);
-    if (!target) return;
-    setProofs((prev) => prev.map((p) => (p.id === proofId ? { ...p, status } : p)));
-
-    setNotifications((prev) => [
-      {
-        id: `notif-ver-${Date.now()}`,
-        userId: target.userId,
-        type: status === 'verified' ? 'certificate_verified' : 'certificate_rejected',
-        title: status === 'verified' ? 'Talent proof verified' : 'Talent proof rejected',
-        message:
-          status === 'verified'
-            ? `"${target.title}" (${target.skillTag}) is now verified and adds +2 points to matching clubs.`
-            : `"${target.title}" could not be verified by Admin. Please re-upload a clearer document.`,
-        createdAt: 'Just now',
-        isRead: false,
-        targetPage: 'student_profile',
-      },
-      ...prev,
-    ]);
-
-    setActivities((prev) => [
-      {
-        id: `act-ver-${Date.now()}`,
-        userId: target.userId,
-        title: status === 'verified' ? 'Certificate verified' : 'Submission declined',
-        detail: `"${target.title}" marked as ${status} by Admin.`,
-        timestamp: 'Just now',
-        category: 'status',
-      },
-      ...prev,
-    ]);
-
+  const verifyProof = async (proofId: string, status: VerificationStatus) => {
+    const res = await backendApi.verifyProof(proofId, status);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Verification update failed.');
+      return;
+    }
+    const updated = res.data.proof;
+    setProofs((prev) =>
+      prev.map((p) => (p.id === proofId ? { ...p, status: updated.status } : p))
+    );
     pushToast(
       status === 'verified' ? 'success' : 'info',
       status === 'verified'
-        ? `Verified "${target.title}". Student recommendation scores updated automatically.`
-        : `Marked "${target.title}" as rejected.`
+        ? `Verified "${updated.title}". Student recommendation scores updated automatically.`
+        : `Marked "${updated.title}" as rejected.`
     );
   };
 
-  const updateRecommendationStatus = (
+  const updateRecommendationStatus = async (
     studentId: string,
     clubId: string,
     status: RecommendationStatus
@@ -428,46 +413,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const student = users.find((u) => u.id === studentId);
     if (!club || !student) return;
 
-    const key = `${studentId}_${clubId}`;
-    setRecommendationStatuses((prev) => ({ ...prev, [key]: status }));
-    if (!reviewedStudentIds.includes(studentId)) {
-      setReviewedStudentIds((prev) => [...prev, studentId]);
+    const res = await backendApi.updateRecommendationStatus(studentId, clubId, status);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Could not update recommendation status.');
+      return;
     }
 
-    if (status === 'shortlisted' || status === 'rejected') {
-      setNotifications((prev) => [
-        {
-          id: `notif-status-${Date.now()}`,
-          userId: studentId,
-          type: status === 'shortlisted' ? 'shortlisted' : 'rejected',
-          title:
-            status === 'shortlisted'
-              ? `Shortlisted by ${club.name}`
-              : `Application update from ${club.name}`,
-          message:
-            status === 'shortlisted'
-              ? `${club.headName} shortlisted your profile for open roles in ${club.name}.`
-              : `${club.headName} did not move forward with your profile for ${club.name} this cycle.`,
-          createdAt: 'Just now',
-          isRead: false,
-          targetPage: 'recommendations',
-          targetId: clubId,
-        },
-        ...prev,
-      ]);
-
-      setActivities((prev) => [
-        {
-          id: `act-st-${Date.now()}`,
-          userId: studentId,
-          title: status === 'shortlisted' ? 'Application shortlisted' : 'Application status updated',
-          detail: `${club.name} marked your recommendation as ${status}.`,
-          timestamp: 'Just now',
-          category: 'status',
-        },
-        ...prev,
-      ]);
-    }
+    setRecommendationStatuses((prev) => ({
+      ...prev,
+      [res.data!.key]: res.data!.status,
+    }));
+    setReviewedStudentIds(res.data.reviewedStudentIds);
 
     pushToast(
       status === 'shortlisted' ? 'success' : 'info',
@@ -477,193 +433,144 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const markStudentReviewed = (studentId: string, clubId: string) => {
-    if (!reviewedStudentIds.includes(studentId)) {
-      setReviewedStudentIds((prev) => [...prev, studentId]);
-      const club = clubs.find((c) => c.id === clubId);
-      if (club) {
-        setNotifications((prev) => [
-          {
-            id: `notif-view-${Date.now()}`,
-            userId: studentId,
-            type: 'profile_view',
-            title: 'Club head viewed your profile',
-            message: `${club.headName} (${club.name}) reviewed your profile and matching talent proofs.`,
-            createdAt: 'Just now',
-            isRead: false,
-            targetPage: 'club_detail',
-            targetId: clubId,
-          },
-          ...prev,
-        ]);
-      }
+  const markStudentReviewed = async (studentId: string, clubId: string) => {
+    const res = await backendApi.markStudentReviewed(studentId, clubId);
+    if (res.ok && res.data) {
+      setReviewedStudentIds(res.data.reviewedStudentIds);
     }
   };
 
-  const toggleEventRegistration = (eventId: string) => {
+  const toggleEventRegistration = async (eventId: string) => {
     if (!currentUser) return;
-    const ev = events.find((e) => e.id === eventId);
-    if (!ev) return;
-    const already = ev.registeredUserIds.includes(currentUser.id);
+    const res = await backendApi.toggleEventRegistration(eventId);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Could not update event registration.');
+      return;
+    }
     setEvents((prev) =>
-      prev.map((item) =>
-        item.id === eventId
-          ? {
-              ...item,
-              registeredUserIds: already
-                ? item.registeredUserIds.filter((id) => id !== currentUser.id)
-                : [...item.registeredUserIds, currentUser.id],
-            }
-          : item
-      )
+      prev.map((item) => (item.id === eventId ? res.data!.event : item))
     );
-    if (!already) {
-      setActivities((prev) => [
-        {
-          id: `act-evt-${Date.now()}`,
-          userId: currentUser.id,
-          title: 'Registered for event',
-          detail: `Signed up for ${ev.title} (${ev.date}).`,
-          timestamp: 'Just now',
-          category: 'event',
-        },
-        ...prev,
-      ]);
-      pushToast('success', `Registered for ${ev.title}!`);
+    await syncFromBackend(false);
+    if (res.data.registered) {
+      pushToast('success', `Registered for ${res.data.event.title}!`);
     } else {
-      pushToast('info', `Cancelled registration for ${ev.title}.`);
+      pushToast('info', `Cancelled registration for ${res.data.event.title}.`);
     }
   };
 
-  const markNotificationRead = (notifId: string) => {
+  const markNotificationRead = async (notifId: string) => {
+    await backendApi.markNotificationRead(notifId);
     setNotifications((prev) =>
       prev.map((n) => (n.id === notifId ? { ...n, isRead: true } : n))
     );
   };
 
-  const markAllNotificationsRead = () => {
+  const markAllNotificationsRead = async () => {
     if (!currentUser) return;
+    await backendApi.markAllNotificationsRead();
     setNotifications((prev) =>
       prev.map((n) => (n.userId === currentUser.id ? { ...n, isRead: true } : n))
     );
     pushToast('info', 'All notifications marked as read.');
   };
 
-  const clearReadNotifications = () => {
+  const clearReadNotifications = async () => {
     if (!currentUser) return;
+    await backendApi.clearReadNotifications();
     setNotifications((prev) =>
       prev.filter((n) => !(n.userId === currentUser.id && n.isRead))
     );
     pushToast('info', 'Cleared read notifications.');
   };
 
-  const saveClub = (input: ClubInput, editClubId?: string) => {
+  const saveClub = async (input: ClubInput, editClubId?: string) => {
+    const res = await backendApi.saveClub(input, editClubId);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Failed to save club.');
+      return;
+    }
+    const saved = res.data.club;
     if (editClubId) {
-      setClubs((prev) =>
-        prev.map((c) =>
-          c.id === editClubId
-            ? {
-                ...c,
-                ...input,
-              }
-            : c
-        )
-      );
-      pushToast('success', `Updated ${input.name}.`);
+      setClubs((prev) => prev.map((c) => (c.id === editClubId ? saved : c)));
+      pushToast('success', `Updated ${saved.name}.`);
     } else {
-      const newClub: Club = {
-        id: `club-${Date.now()}`,
-        ...input,
-        headId: `head-${Date.now()}`,
-        memberCount: 18,
-        accentGradient: 'from-[#0b8a78]/45 via-[#044e3b]/45 to-[#0284c7]/30',
-      };
-      setClubs((prev) => [newClub, ...prev]);
-      pushToast('success', `Added ${input.name} to the campus directory.`);
+      setClubs((prev) => [saved, ...prev]);
+      pushToast('success', `Added ${saved.name} to the campus directory.`);
     }
   };
 
-  const deleteClub = (clubId: string) => {
+  const deleteClub = async (clubId: string) => {
     const club = clubs.find((c) => c.id === clubId);
+    const res = await backendApi.deleteClub(clubId);
+    if (!res.ok) {
+      pushToast('error', res.error || 'Failed to delete club.');
+      return;
+    }
     setClubs((prev) => prev.filter((c) => c.id !== clubId));
     setPositions((prev) => prev.filter((p) => p.clubId !== clubId));
     pushToast('info', `Removed ${club?.name ?? 'club'} from directory.`);
   };
 
-  const savePosition = (
+  const savePosition = async (
     clubId: string,
     title: string,
     description: string,
     status: PositionStatus,
     editPositionId?: string
   ) => {
+    const res = await backendApi.savePosition(
+      clubId,
+      title,
+      description,
+      status,
+      editPositionId
+    );
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Failed to save position.');
+      return;
+    }
+    const saved = res.data.position;
     if (editPositionId) {
-      setPositions((prev) =>
-        prev.map((p) =>
-          p.id === editPositionId ? { ...p, clubId, title, description, status } : p
-        )
-      );
-      pushToast('success', `Updated position "${title}".`);
+      setPositions((prev) => prev.map((p) => (p.id === editPositionId ? saved : p)));
+      pushToast('success', `Updated position "${saved.title}".`);
     } else {
-      setPositions((prev) => [
-        {
-          id: `pos-${Date.now()}`,
-          clubId,
-          title,
-          description,
-          status,
-        },
-        ...prev,
-      ]);
-      pushToast('success', `Added position "${title}".`);
+      setPositions((prev) => [saved, ...prev]);
+      pushToast('success', `Added position "${saved.title}".`);
     }
   };
 
-  const deletePosition = (positionId: string) => {
+  const deletePosition = async (positionId: string) => {
+    const res = await backendApi.deletePosition(positionId);
+    if (!res.ok) {
+      pushToast('error', res.error || 'Failed to delete position.');
+      return;
+    }
     setPositions((prev) => prev.filter((p) => p.id !== positionId));
     pushToast('info', 'Position removed.');
   };
 
-  const saveEvent = (input: EventInput, editEventId?: string) => {
+  const saveEvent = async (input: EventInput, editEventId?: string) => {
+    const res = await backendApi.saveEvent(input, editEventId);
+    if (!res.ok || !res.data) {
+      pushToast('error', res.error || 'Failed to save event.');
+      return;
+    }
+    const saved = res.data.event;
     if (editEventId) {
-      setEvents((prev) =>
-        prev.map((ev) => (ev.id === editEventId ? { ...ev, ...input } : ev))
-      );
-      pushToast('success', `Updated event "${input.title}".`);
+      setEvents((prev) => prev.map((ev) => (ev.id === editEventId ? saved : ev)));
+      pushToast('success', `Updated event "${saved.title}".`);
     } else {
-      const newEvent: CampusEvent = {
-        id: `evt-${Date.now()}`,
-        ...input,
-        accentGradient: 'from-[#0b8a78]/45 to-[#0284c7]/35',
-        registeredUserIds: [],
-      };
-      setEvents((prev) => [newEvent, ...prev]);
-
-      // Notify students whose skills match this newly added opportunity
-      const matchingStudents = users.filter(
-        (u) => u.role === 'student' && u.skills.includes(input.skillTag)
-      );
-      if (matchingStudents.length > 0) {
-        setNotifications((prev) => [
-          ...matchingStudents.map((stu) => ({
-            id: `notif-opp-${Date.now()}-${stu.id}`,
-            userId: stu.id,
-            type: 'opportunity' as const,
-            title: 'New matching opportunity',
-            message: `${input.title} (${input.date}) matches your ${input.skillTag} skill.`,
-            createdAt: 'Just now',
-            isRead: false,
-            targetPage: 'opportunities' as AppPage,
-          })),
-          ...prev,
-        ]);
-      }
-
-      pushToast('success', `Published "${input.title}" and notified matching students.`);
+      setEvents((prev) => [saved, ...prev]);
+      pushToast('success', `Published "${saved.title}" and notified matching students.`);
     }
   };
 
-  const deleteEvent = (eventId: string) => {
+  const deleteEvent = async (eventId: string) => {
+    const res = await backendApi.deleteEvent(eventId);
+    if (!res.ok) {
+      pushToast('error', res.error || 'Failed to delete event.');
+      return;
+    }
     setEvents((prev) => prev.filter((e) => e.id !== eventId));
     pushToast('info', 'Event removed.');
   };
@@ -672,6 +579,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return proofs.filter(
       (p) => p.userId === studentId && canViewerAccessProof(currentUser, p, clubs)
     );
+  };
+
+  const expressPositionInterest = async (positionId: string) => {
+    const res = await backendApi.expressPositionInterest(positionId);
+    if (!res.ok) {
+      pushToast('error', res.error || 'Could not express interest.');
+      return;
+    }
+    pushToast('success', res.data?.message || 'Interest recorded and Club Head notified.');
   };
 
   return (
@@ -716,6 +632,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         saveEvent,
         deleteEvent,
         getAuthorizedProofsForStudent,
+        expressPositionInterest,
         pushToast,
         dismissToast,
       }}

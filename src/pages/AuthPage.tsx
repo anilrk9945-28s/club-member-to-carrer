@@ -13,7 +13,7 @@ import {
 import { AtmosphericBackground } from '../components/AtmosphericBackground';
 import { BrandLogo } from '../components/BrandLogo';
 import { useApp } from '../context/AppContext';
-import { simulateNetworkDelay } from '../services/api';
+import { backendApi } from '../services/api';
 import { UserRole } from '../types';
 
 export function AuthPage() {
@@ -55,8 +55,7 @@ export function AuthPage() {
     }
 
     setSubmitting(true);
-    await simulateNetworkDelay(280);
-    const res = loginWithEmail(loginEmail);
+    const res = await loginWithEmail(loginEmail, loginPassword, rememberMe);
     setSubmitting(false);
     if (!res.ok) {
       setError(res.error || 'Sign-in failed.');
@@ -90,10 +89,10 @@ export function AuthPage() {
     }
 
     setSubmitting(true);
-    await simulateNetworkDelay(320);
-    const res = signupUser({
+    const res = await signupUser({
       name: fullName,
       email: signupEmail,
+      password: signupPassword,
       role,
       year: role === 'student' ? year : undefined,
       department,
@@ -105,10 +104,17 @@ export function AuthPage() {
     }
   };
 
-  const handleForgotPassword = () => {
+  const handleForgotPassword = async () => {
     setError(null);
+    if (loginEmail.trim() && loginEmail.includes('@')) {
+      const res = await backendApi.forgotPassword(loginEmail.trim());
+      if (res.ok && res.data?.message) {
+        setNotice(res.data.message);
+        return;
+      }
+    }
     setNotice(
-      'Demo prototype: password reset emails will connect via backend Nodemailer in production. Use any Demo Account button below for instant sign-in.'
+      'Enter your campus email above to dispatch a password reset alert, or use any Demo Account button below for instant sign-in.'
     );
   };
 
