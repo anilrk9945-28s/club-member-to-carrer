@@ -1,0 +1,78 @@
+import os
+from flask import Flask, jsonify
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
+from config import Config
+from app.extensions import cors, db, jwt, migrate
+from app.models import RevokedToken
+from app.routes import register_blueprints
+
+
+def create_app(config_class=Config) -> Flask:
+    app = Flask(__name__)
+    app.config.from_object(config_class)
+
+    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+
+    db.init_app(app)
+    migrate.init_app(app, db)
+    jwt.init_app(app)
+    cors.init_app(
+        app,
+        resources={r"/api/*": {"origins": app.config.get("CORS_ORIGINS", ["*"])}},
+        supports_credentials=True,
+    )
+
+    @jwt.token_in_blocklist_loader
+    def check_if_token_revoked(_jwt_header, jwt_payload: dict) -> bool:
+        jti = jwt_payload.get("jti")
+        if not jti:
+            return False
+        return RevokedToken.query.filter_by(jti=jti).first() is not None
+
+    @jwt.expired_token_loader
+    def expired_token_callback(_jwt_header, _jwt_payload):
+        return jsonify({"error": "Session expired. Please log in again.", "code": "TOKEN_EXPIRED"}), 401
+
+    @jwt.invalid_token_loader
+    def invalid_token_callback(_err):
+        return jsonify({"error": "Invalid authentication token.", "code": "INVALID_TOKEN"}), 401
+
+    @jwt.unauthorized_loader
+    def missing_token_callback(_err):
+        return jsonify({"error": "Authentication required.", "code": "UNAUTHORIZED"}), 401
+
+    @jwt.revoked_token_loader
+    def revoked_token_callback(_jwt_header, _jwt_payload):
+        return jsonify({"error": "Token has been revoked.", "code": "TOKEN_REVOKED"}), 401
+
+    register_blueprints(app)
+
+    @app.get("/")
+    def index():
+        return jsonify(
+            {
+                "name": "Club Connect API",
+                "status": "running",
+                "health": "/api/health",
+                "docs": "/api/docs",
+            }
+        ), 200
+
+    from app.cli import register_cli_commands
+
+    register_cli_commands(app)
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def handle_file_too_large(_err):
+        max_mb = app.config.get("MAX_CONTENT_LENGTH", 5 * 1024 * 1024) // (1024 * 1024)
+        return jsonify({"error": f"Uploaded file exceeds the {max_mb}MB limit."}), 413
+
+    @app.errorhandler(HTTPException)
+    def handle_http_exception(err: HTTPException):
+        return jsonify({"error": err.description or err.name}), err.code or 500
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(_err):
+        return jsonify({"error": "An unexpected internal error occurred."}), 500
+
+    return app
