@@ -1,7 +1,8 @@
-# Environments
+# Environment variables and secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
 backend/.env
 frontend/.env
 
@@ -15,16 +16,22 @@ venv/
 instance/
 .pytest_cache/
 
-# Uploads
+# Backend uploads
 backend/uploads/
 !backend/uploads/.gitkeep
 
 # Node / Frontend
+node_modules/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 
-# Logs & OS
+# Build and testing
+build/
+dist/
+coverage/
+
+# Logs and operating system
 *.log
 .DS_Store
 Thumbs.db
