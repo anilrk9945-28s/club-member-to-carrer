@@ -4,6 +4,7 @@ Flask-Migrate==4.1.0
 Flask-JWT-Extended==4.7.1
 Flask-CORS==6.0.5
 PyMySQL==1.1.1
+pg8000==1.31.8
 cryptography==50.0.2
 python-dotenv==1.2.4
 Werkzeug==3.1.8

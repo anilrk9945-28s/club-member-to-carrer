@@ -24,8 +24,8 @@ def _db_unavailable_response(exc: SQLAlchemyError):
         return jsonify(
             {
                 "error": (
-                    "Cloud MySQL database is not configured yet. Add DATABASE_URL "
-                    "(and MYSQL_SSL=true if required) in Vercel Settings -> Environment Variables, then redeploy."
+                    "Cloud database is not configured yet. In Vercel Dashboard, connect a database under "
+                    "Storage (e.g. Neon) OR add your cloud MySQL DATABASE_URL in Settings -> Environment Variables, then Redeploy."
                 )
             }
         ), 503

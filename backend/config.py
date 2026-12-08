@@ -11,9 +11,13 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 
 def _split_database_url_and_ssl(raw_url: str) -> tuple[str, bool, str | None]:
-    """Normalize mysql:// schemes and extract SSL query flags unsupported directly by PyMySQL."""
+    """Normalize mysql:// & postgres:// schemes and extract SSL query flags."""
     if raw_url.startswith("mysql://"):
         raw_url = "mysql+pymysql://" + raw_url[len("mysql://") :]
+    elif raw_url.startswith("postgres://"):
+        raw_url = "postgresql+pg8000://" + raw_url[len("postgres://") :]
+    elif raw_url.startswith("postgresql://"):
+        raw_url = "postgresql+pg8000://" + raw_url[len("postgresql://") :]
 
     parts = urlsplit(raw_url)
     if not parts.query:
@@ -32,6 +36,9 @@ def _split_database_url_and_ssl(raw_url: str) -> tuple[str, bool, str | None]:
         elif norm_key == "ssl":
             if norm_val not in {"", "0", "false", "no", "disabled", "off"}:
                 url_ssl_enabled = True
+        elif norm_key == "channel_binding":
+            # pg8000 does not accept channel_binding as a connect kwarg
+            continue
         elif norm_key in {"ssl_ca", "sslca"}:
             if value.strip():
                 url_ssl_ca = value.strip()
@@ -53,7 +60,11 @@ def _clean_env(name: str, default: str = "") -> str:
 
 
 def _resolve_database_url() -> tuple[str | URL, bool, str | None, bool]:
-    explicit = _clean_env("DATABASE_URL")
+    explicit = (
+        _clean_env("DATABASE_URL")
+        or _clean_env("POSTGRES_URL")
+        or _clean_env("POSTGRES_PRISMA_URL")
+    )
     if explicit and "your_password" not in explicit:
         cleaned, ssl_on, ssl_ca = _split_database_url_and_ssl(explicit)
         return cleaned, ssl_on, ssl_ca, True
@@ -109,6 +120,10 @@ def _build_engine_options(db_url, url_ssl_enabled: bool = False, url_ssl_ca: str
                 options["connect_args"] = {"ssl": ssl.create_default_context()}
             else:
                 options["connect_args"] = {"ssl": {"check_hostname": False}}
+    elif str(db_url).startswith("postgresql+pg8000"):
+        ssl_env = os.getenv("MYSQL_SSL", "").strip().lower()
+        if url_ssl_enabled or ssl_env in {"1", "true", "yes", "required", "require"}:
+            options["connect_args"] = {"ssl_context": ssl.create_default_context()}
     return options
 
 

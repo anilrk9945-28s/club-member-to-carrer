@@ -648,6 +648,14 @@ def test_database_url_ssl_normalization_and_wsgi_entrypoint(monkeypatch):
     opts_env = _build_engine_options("mysql+pymysql://u:p@h:3306/db")
     assert opts_env["connect_args"] == {"ssl": {"check_hostname": False}}
 
+    pg_clean, pg_ssl, _ = _split_database_url_and_ssl(
+        "postgresql://user:pass@ep-demo.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert pg_clean == "postgresql+pg8000://user:pass@ep-demo.aws.neon.tech/neondb"
+    assert pg_ssl is True
+    pg_opts = _build_engine_options(pg_clean, pg_ssl, None)
+    assert "ssl_context" in pg_opts["connect_args"]
+
     assert wsgi.app is not None
     wsgi_client = wsgi.app.test_client()
     docs_res = wsgi_client.get("/api/docs")
