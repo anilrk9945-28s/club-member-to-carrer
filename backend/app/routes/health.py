@@ -22,8 +22,8 @@ def health_check():
     except Exception as exc:
         if not db_configured:
             db_error = (
-                "No cloud database configured. Set DATABASE_URL (MySQL connection string) "
-                "in Vercel Settings -> Environment Variables and redeploy."
+                "No cloud database configured. In Vercel Dashboard, connect Neon under Storage "
+                "or set DATABASE_URL in Settings -> Environment Variables, then Redeploy."
             )
         else:
             raw_msg = str(getattr(exc, "orig", exc))

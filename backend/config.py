@@ -65,6 +65,13 @@ def _resolve_database_url() -> tuple[str | URL, bool, str | None, bool]:
         or _clean_env("POSTGRES_URL")
         or _clean_env("POSTGRES_PRISMA_URL")
     )
+    if not explicit:
+        for env_key in sorted(os.environ):
+            if env_key.endswith("_DATABASE_URL") or env_key.endswith("_POSTGRES_URL"):
+                candidate = _clean_env(env_key)
+                if candidate:
+                    explicit = candidate
+                    break
     if explicit and "your_password" not in explicit:
         cleaned, ssl_on, ssl_ca = _split_database_url_and_ssl(explicit)
         return cleaned, ssl_on, ssl_ca, True
