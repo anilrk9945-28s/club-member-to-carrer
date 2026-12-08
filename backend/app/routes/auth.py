@@ -19,6 +19,24 @@ from app.utils.validators import normalize_email
 auth_bp = Blueprint("auth", __name__)
 
 
+def _db_unavailable_response(exc: SQLAlchemyError):
+    if not current_app.config.get("DATABASE_CONFIGURED"):
+        return jsonify(
+            {
+                "error": (
+                    "Cloud MySQL database is not configured yet. Add DATABASE_URL "
+                    "(and MYSQL_SSL=true if required) in Vercel Settings -> Environment Variables, then redeploy."
+                )
+            }
+        ), 503
+    orig = str(getattr(exc, "orig", exc)).split("Background on this error")[0].strip()
+    return jsonify(
+        {
+            "error": f"Database connection or schema error ({orig[:180]}). Ensure AUTO_INIT_DB=true and valid MySQL credentials."
+        }
+    ), 503
+
+
 def _serialize_user_with_profile(user: User) -> dict:
     data = user.to_dict()
     if user.role == "student" and user.student_profile:
@@ -90,13 +108,9 @@ def register():
             ip_address=get_client_ip(),
         )
         db.session.commit()
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.session.rollback()
-        return jsonify(
-            {
-                "error": "Database connection or schema error. Verify MySQL credentials in backend/.env and run 'flask db upgrade'."
-            }
-        ), 503
+        return _db_unavailable_response(exc)
     except Exception:
         db.session.rollback()
         return jsonify({"error": "Registration failed due to a server error"}), 500
@@ -138,12 +152,8 @@ def login():
 
     try:
         user = User.query.filter_by(email=email).first()
-    except SQLAlchemyError:
-        return jsonify(
-            {
-                "error": "Database connection or schema error. Verify MySQL credentials in backend/.env and run 'flask db upgrade'."
-            }
-        ), 503
+    except SQLAlchemyError as exc:
+        return _db_unavailable_response(exc)
     if not user or not user.check_password(password):
         return jsonify({"error": "Invalid email or password"}), 401
 

@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime, timedelta, timezone
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
@@ -14,17 +15,28 @@ health_bp = Blueprint("health", __name__)
 def health_check():
     db_ok = False
     db_error = None
+    db_configured = bool(current_app.config.get("DATABASE_CONFIGURED"))
     try:
         db.session.execute(text("SELECT 1"))
         db_ok = True
-    except Exception:
-        db_error = "Database connection unavailable"
+    except Exception as exc:
+        if not db_configured:
+            db_error = (
+                "No cloud database configured. Set DATABASE_URL (MySQL connection string) "
+                "in Vercel Settings -> Environment Variables and redeploy."
+            )
+        else:
+            raw_msg = str(getattr(exc, "orig", exc))
+            safe_msg = re.sub(r"://[^:]+:[^@]+@", "://***:***@", raw_msg)
+            safe_msg = safe_msg.split("Background on this error")[0].strip()
+            db_error = f"{type(exc).__name__}: {safe_msg[:220]}"
 
     status_code = 200 if db_ok else 503
     payload = {
         "status": "healthy" if db_ok else "degraded",
         "backend": "ok",
         "database": "connected" if db_ok else "disconnected",
+        "database_configured": db_configured,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     if db_error:

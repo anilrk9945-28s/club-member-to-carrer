@@ -45,16 +45,24 @@ def _split_database_url_and_ssl(raw_url: str) -> tuple[str, bool, str | None]:
     return cleaned, url_ssl_enabled, url_ssl_ca
 
 
-def _resolve_database_url() -> tuple[str | URL, bool, str | None]:
-    explicit = os.getenv("DATABASE_URL", "").strip()
+def _clean_env(name: str, default: str = "") -> str:
+    val = os.getenv(name, default).strip()
+    if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+        val = val[1:-1].strip()
+    return val
+
+
+def _resolve_database_url() -> tuple[str | URL, bool, str | None, bool]:
+    explicit = _clean_env("DATABASE_URL")
     if explicit and "your_password" not in explicit:
-        return _split_database_url_and_ssl(explicit)
-    mysql_user = os.getenv("MYSQL_USER", "").strip()
+        cleaned, ssl_on, ssl_ca = _split_database_url_and_ssl(explicit)
+        return cleaned, ssl_on, ssl_ca, True
+    mysql_user = _clean_env("MYSQL_USER")
     mysql_password = os.getenv("MYSQL_PASSWORD", "")
-    mysql_host = os.getenv("MYSQL_HOST", "127.0.0.1").strip()
-    mysql_port = int(os.getenv("MYSQL_PORT", "3306") or "3306")
-    mysql_db = os.getenv("MYSQL_DB", "club_connect").strip()
-    if mysql_user or mysql_password:
+    mysql_host = _clean_env("MYSQL_HOST", "127.0.0.1") or "127.0.0.1"
+    mysql_port = int(_clean_env("MYSQL_PORT", "3306") or "3306")
+    mysql_db = _clean_env("MYSQL_DB", "club_connect") or "club_connect"
+    if mysql_user or mysql_password or _clean_env("MYSQL_HOST"):
         return (
             URL.create(
                 drivername="mysql+pymysql",
@@ -66,8 +74,9 @@ def _resolve_database_url() -> tuple[str | URL, bool, str | None]:
             ),
             False,
             None,
+            True,
         )
-    return explicit or "mysql+pymysql://root:@127.0.0.1:3306/club_connect", False, None
+    return explicit or "mysql+pymysql://root:@127.0.0.1:3306/club_connect", False, None, False
 
 
 def _resolve_upload_folder() -> str:
@@ -103,7 +112,7 @@ def _build_engine_options(db_url, url_ssl_enabled: bool = False, url_ssl_ca: str
     return options
 
 
-_DB_URI, _URL_SSL_ENABLED, _URL_SSL_CA = _resolve_database_url()
+_DB_URI, _URL_SSL_ENABLED, _URL_SSL_CA, _DB_CONFIGURED = _resolve_database_url()
 
 
 class Config:
@@ -113,6 +122,7 @@ class Config:
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=12)
     JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=7)
 
+    DATABASE_CONFIGURED = _DB_CONFIGURED
     SQLALCHEMY_DATABASE_URI = _DB_URI
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = _build_engine_options(
@@ -132,7 +142,9 @@ class Config:
         "true",
         "yes",
     }
-    AUTO_INIT_DB = os.getenv("AUTO_INIT_DB", "false").strip().lower() in {"1", "true", "yes"}
+    AUTO_INIT_DB = os.getenv(
+        "AUTO_INIT_DB", "true" if os.getenv("VERCEL") else "false"
+    ).strip().lower() in {"1", "true", "yes"}
 
     UPLOAD_FOLDER = _resolve_upload_folder()
     MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH_MB", "5")) * 1024 * 1024
