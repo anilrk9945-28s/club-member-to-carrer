@@ -5,10 +5,12 @@ from app.models import (
     Availability,
     PROFICIENCY_LEVELS,
     Skill,
+    SkillGapProgress,
     StudentProfile,
     StudentSkill,
     User,
 )
+from app.services.skill_gap_service import analyze_interest_expert_skill_gaps
 from app.utils.validators import paginate_query, slugify, validate_url
 
 students_bp = Blueprint("students", __name__)
@@ -284,3 +286,100 @@ def remove_student_skill(student_skill_id: int):
     db.session.delete(record)
     db.session.commit()
     return jsonify({"message": "Skill removed"}), 200
+
+
+@students_bp.get("/skill-gaps/my")
+@roles_required("student")
+def get_my_interest_skill_gaps():
+    user = get_current_user()
+    profile = user.student_profile
+    report = analyze_interest_expert_skill_gaps(profile)
+    return jsonify({"skill_gap_report": report}), 200
+
+
+@students_bp.post("/skill-gaps/complete")
+@roles_required("student")
+def mark_skill_gap_completed():
+    user = get_current_user()
+    profile = user.student_profile
+    payload = request.get_json(silent=True) or {}
+    skill_name = (payload.get("skill_name") or "").strip()
+    domain = (payload.get("domain") or "").strip() or None
+    notes = (payload.get("notes") or "").strip() or None
+
+    if len(skill_name) < 2:
+        return jsonify({"error": "skill_name is required"}), 400
+
+    matched_skill = Skill.query.filter(Skill.name.ilike(skill_name)).first()
+    canonical_name = matched_skill.name if matched_skill else skill_name
+
+    existing = SkillGapProgress.query.filter(
+        SkillGapProgress.student_profile_id == profile.id,
+        SkillGapProgress.skill_name.ilike(canonical_name),
+    ).first()
+    if existing:
+        existing.is_completed = True
+        existing.domain = domain or existing.domain
+        existing.notes = notes or existing.notes
+    else:
+        db.session.add(
+            SkillGapProgress(
+                student_profile_id=profile.id,
+                skill_id=matched_skill.id if matched_skill else None,
+                skill_name=canonical_name,
+                domain=domain,
+                is_completed=True,
+                notes=notes,
+            )
+        )
+
+    # Optionally add skill at Intermediate if not yet registered, keeping Reopen reversible
+    if payload.get("upgrade_skill", True):
+        if not matched_skill:
+            matched_skill = Skill(
+                name=canonical_name,
+                slug=slugify(canonical_name),
+                category=domain or "Technical",
+            )
+            db.session.add(matched_skill)
+            db.session.flush()
+        stu_skill = StudentSkill.query.filter_by(
+            student_profile_id=profile.id, skill_id=matched_skill.id
+        ).first()
+        if not stu_skill:
+            db.session.add(
+                StudentSkill(
+                    student_profile_id=profile.id,
+                    skill_id=matched_skill.id,
+                    proficiency="Intermediate",
+                    years_experience=1.0,
+                )
+            )
+
+    db.session.commit()
+    report = analyze_interest_expert_skill_gaps(profile)
+    return jsonify(
+        {
+            "message": f"Marked '{canonical_name}' as completed!",
+            "skill_gap_report": report,
+        }
+    ), 200
+
+
+@students_bp.delete("/skill-gaps/complete/<int:progress_id>")
+@roles_required("student")
+def reopen_skill_gap(progress_id: int):
+    user = get_current_user()
+    profile = user.student_profile
+    row = SkillGapProgress.query.filter_by(
+        id=progress_id, student_profile_id=profile.id
+    ).first_or_404()
+    db.session.delete(row)
+    db.session.commit()
+    report = analyze_interest_expert_skill_gaps(profile)
+    return jsonify(
+        {
+            "message": "Skill gap reopened.",
+            "skill_gap_report": report,
+        }
+    ), 200

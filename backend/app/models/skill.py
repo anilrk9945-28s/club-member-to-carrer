@@ -128,3 +128,45 @@ class Certificate(db.Model):
             "reviewed_at": self.reviewed_at.isoformat() if self.reviewed_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class SkillGapProgress(db.Model):
+    __tablename__ = "skill_gap_progress"
+    __table_args__ = (
+        db.UniqueConstraint(
+            "student_profile_id", "skill_name", name="uq_student_skill_gap_progress"
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    student_profile_id = db.Column(
+        db.Integer,
+        db.ForeignKey("student_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    skill_id = db.Column(
+        db.Integer, db.ForeignKey("skills.id", ondelete="SET NULL"), nullable=True
+    )
+    skill_name = db.Column(db.String(120), nullable=False, index=True)
+    domain = db.Column(db.String(100), nullable=True)
+    is_completed = db.Column(db.Boolean, nullable=False, default=True)
+    notes = db.Column(db.String(300), nullable=True)
+    completed_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+    student_profile = db.relationship("StudentProfile")
+    skill = db.relationship("Skill")
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "student_profile_id": self.student_profile_id,
+            "skill_id": self.skill_id,
+            "skill_name": self.skill_name,
+            "domain": self.domain,
+            "is_completed": self.is_completed,
+            "notes": self.notes,
+            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+        }

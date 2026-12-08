@@ -36,6 +36,14 @@ export default function StudentDashboard() {
     new_users_logged_in_today: number;
     total_registered_students: number;
   } | null>(null);
+  const [domainGaps, setDomainGaps] = useState<
+    Array<{
+      skill_name: string;
+      domain: string;
+      gap_type: string;
+      learning_resources: string[];
+    }>
+  >([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -51,8 +59,18 @@ export default function StudentDashboard() {
       api.get<{
         stats: { new_users_logged_in_today: number; total_registered_students: number };
       }>('/community/activity'),
+      api.get<{
+        skill_gap_report: {
+          remaining_gaps: Array<{
+            skill_name: string;
+            domain: string;
+            gap_type: string;
+            learning_resources: string[];
+          }>;
+        };
+      }>('/students/skill-gaps/my'),
     ])
-      .then(([pRes, rRes, posRes, appRes, nRes, cRes]) => {
+      .then(([pRes, rRes, posRes, appRes, nRes, cRes, gRes]) => {
         setProfile(pRes.data.profile);
         setRecs(rRes.data.recommendations);
         setRecommendedOpps(rRes.data.recommended_opportunities);
@@ -60,18 +78,10 @@ export default function StudentDashboard() {
         setApplications(appRes.data.applications);
         setNotifications(nRes.data.notifications);
         setCommunityStats(cRes.data.stats);
+        setDomainGaps(gRes.data.skill_gap_report.remaining_gaps || []);
       })
       .finally(() => setLoading(false));
   }, []);
-
-  const topMissingSkills = Array.from(
-    new Map(
-      recs
-        .slice(0, 3)
-        .flatMap((r) => r.missing_skills || [])
-        .map((m) => [m.skill_name, m])
-    ).values()
-  ).slice(0, 5);
 
   return (
     <DashboardLayout
@@ -224,23 +234,24 @@ export default function StudentDashboard() {
                   Full analysis
                 </Link>
               </div>
-              {topMissingSkills.length === 0 ? (
+              {domainGaps.length === 0 ? (
                 <p className="text-xs text-white/60">
-                  Add skills to your profile or explore clubs to see targeted skill gap advice.
+                  Add your interests in My Profile to see the skills needed to master your domain.
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {topMissingSkills.map((m) => (
+                  {domainGaps.slice(0, 4).map((m) => (
                     <div
-                      key={m.skill_name}
+                      key={`${m.domain}-${m.skill_name}`}
                       className="rounded-xl bg-white/[0.03] border border-white/10 p-3 text-xs"
                     >
                       <div className="flex items-center justify-between font-semibold">
                         <span>{m.skill_name}</span>
-                        <span className="text-[#fbcfe8]">{m.required_proficiency}</span>
+                        <span className="text-[#fbcfe8]">{m.domain}</span>
                       </div>
+                      <div className="text-[11px] text-[#2DD4BF] mt-0.5">{m.gap_type}</div>
                       {m.learning_resources?.[0] && (
-                        <p className="text-white/60 mt-1">Resource: {m.learning_resources[0]}</p>
+                        <p className="text-white/60 mt-1">{m.learning_resources[0]}</p>
                       )}
                     </div>
                   ))}

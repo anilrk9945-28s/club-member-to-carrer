@@ -576,3 +576,53 @@ def test_community_login_history_and_peer_activity(app, client, seeded_entities)
     pub_act = client.get("/api/community/activity")
     assert pub_act.status_code == 200
     assert pub_act.get_json()["stats"]["total_registered_students"] >= 2
+
+
+def test_interest_based_expert_skill_gaps_and_completion(client, seeded_entities):
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Dancer Student",
+            "email": "dancer@college.edu",
+            "password": "Password123!",
+        },
+    )
+    stu_token = reg.get_json()["access_token"]
+
+    # Student enters Dance interest ONLY
+    client.put(
+        "/api/students/profile",
+        headers=_auth_header(stu_token),
+        json={"interests": ["Dance"], "preferred_categories": ["Dance"]},
+    )
+
+    gaps_res = client.get("/api/students/skill-gaps/my", headers=_auth_header(stu_token))
+    assert gaps_res.status_code == 200
+    report = gaps_res.get_json()["skill_gap_report"]
+    assert report["matched_domains"] == ["Dance"]
+    gap_names = [g["skill_name"] for g in report["remaining_gaps"]]
+    assert "Choreography" in gap_names
+    assert "Python" not in gap_names  # Unrelated domain skills excluded
+
+    # Student marks Choreography completed during club journey
+    done_res = client.post(
+        "/api/students/skill-gaps/complete",
+        headers=_auth_header(stu_token),
+        json={"skill_name": "Choreography", "domain": "Dance", "notes": "Mastered in club"},
+    )
+    assert done_res.status_code == 200
+    updated_report = done_res.get_json()["skill_gap_report"]
+    assert all(g["skill_name"] != "Choreography" for g in updated_report["remaining_gaps"])
+    assert any(c["skill_name"] == "Choreography" for c in updated_report["completed_gaps"])
+    progress_id = updated_report["completed_gaps"][0]["progress_id"]
+
+    # Reopen works cleanly
+    reopen_res = client.delete(
+        f"/api/students/skill-gaps/complete/{progress_id}",
+        headers=_auth_header(stu_token),
+    )
+    assert reopen_res.status_code == 200
+    assert any(
+        g["skill_name"] == "Choreography"
+        for g in reopen_res.get_json()["skill_gap_report"]["remaining_gaps"]
+    )

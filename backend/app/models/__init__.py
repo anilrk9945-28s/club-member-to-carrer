@@ -10,6 +10,7 @@ from app.models.skill import (
     Skill,
     StudentSkill,
     Certificate,
+    SkillGapProgress,
     PROFICIENCY_LEVELS,
     PROFICIENCY_RANK,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "Skill",
     "StudentSkill",
     "Certificate",
+    "SkillGapProgress",
     "PROFICIENCY_LEVELS",
     "PROFICIENCY_RANK",
     "Club",
