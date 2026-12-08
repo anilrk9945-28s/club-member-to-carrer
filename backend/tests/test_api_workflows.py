@@ -626,3 +626,30 @@ def test_interest_based_expert_skill_gaps_and_completion(client, seeded_entities
         g["skill_name"] == "Choreography"
         for g in reopen_res.get_json()["skill_gap_report"]["remaining_gaps"]
     )
+
+
+def test_database_url_ssl_normalization_and_wsgi_entrypoint(monkeypatch):
+    from config import _build_engine_options, _split_database_url_and_ssl
+    import wsgi
+
+    cleaned, ssl_on, ssl_ca = _split_database_url_and_ssl(
+        "mysql://user:pass@db.example.com:25060/club_connect?ssl-mode=REQUIRED&charset=utf8mb4"
+    )
+    assert cleaned == "mysql+pymysql://user:pass@db.example.com:25060/club_connect?charset=utf8mb4"
+    assert ssl_on is True
+    assert ssl_ca is None
+
+    monkeypatch.delenv("MYSQL_SSL_CA", raising=False)
+    monkeypatch.delenv("MYSQL_SSL", raising=False)
+    opts = _build_engine_options(cleaned, ssl_on, ssl_ca)
+    assert opts["connect_args"] == {"ssl": {"check_hostname": False}}
+
+    monkeypatch.setenv("MYSQL_SSL", "true")
+    opts_env = _build_engine_options("mysql+pymysql://u:p@h:3306/db")
+    assert opts_env["connect_args"] == {"ssl": {"check_hostname": False}}
+
+    assert wsgi.app is not None
+    wsgi_client = wsgi.app.test_client()
+    docs_res = wsgi_client.get("/api/docs")
+    assert docs_res.status_code == 200
+    assert "Club Connect REST API" in docs_res.get_json()["name"]

@@ -1,6 +1,8 @@
 import os
+import ssl
 import tempfile
 from datetime import timedelta
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from dotenv import load_dotenv
 from sqlalchemy.engine import URL
 
@@ -8,27 +10,64 @@ BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 
-def _resolve_database_url() -> str | URL:
+def _split_database_url_and_ssl(raw_url: str) -> tuple[str, bool, str | None]:
+    """Normalize mysql:// schemes and extract SSL query flags unsupported directly by PyMySQL."""
+    if raw_url.startswith("mysql://"):
+        raw_url = "mysql+pymysql://" + raw_url[len("mysql://") :]
+
+    parts = urlsplit(raw_url)
+    if not parts.query:
+        return raw_url, False, None
+
+    kept_params: list[tuple[str, str]] = []
+    url_ssl_enabled = False
+    url_ssl_ca: str | None = None
+
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        norm_key = key.lower().replace("-", "_")
+        norm_val = value.strip().lower()
+        if norm_key in {"ssl_mode", "sslmode", "sslaccept"}:
+            if norm_val not in {"", "0", "false", "no", "disabled", "disable", "off"}:
+                url_ssl_enabled = True
+        elif norm_key == "ssl":
+            if norm_val not in {"", "0", "false", "no", "disabled", "off"}:
+                url_ssl_enabled = True
+        elif norm_key in {"ssl_ca", "sslca"}:
+            if value.strip():
+                url_ssl_ca = value.strip()
+                url_ssl_enabled = True
+        else:
+            kept_params.append((key, value))
+
+    cleaned = urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(kept_params), parts.fragment)
+    )
+    return cleaned, url_ssl_enabled, url_ssl_ca
+
+
+def _resolve_database_url() -> tuple[str | URL, bool, str | None]:
     explicit = os.getenv("DATABASE_URL", "").strip()
     if explicit and "your_password" not in explicit:
-        if explicit.startswith("mysql://"):
-            explicit = "mysql+pymysql://" + explicit[len("mysql://") :]
-        return explicit
+        return _split_database_url_and_ssl(explicit)
     mysql_user = os.getenv("MYSQL_USER", "").strip()
     mysql_password = os.getenv("MYSQL_PASSWORD", "")
     mysql_host = os.getenv("MYSQL_HOST", "127.0.0.1").strip()
     mysql_port = int(os.getenv("MYSQL_PORT", "3306") or "3306")
     mysql_db = os.getenv("MYSQL_DB", "club_connect").strip()
     if mysql_user or mysql_password:
-        return URL.create(
-            drivername="mysql+pymysql",
-            username=mysql_user or "root",
-            password=mysql_password,
-            host=mysql_host,
-            port=mysql_port,
-            database=mysql_db,
+        return (
+            URL.create(
+                drivername="mysql+pymysql",
+                username=mysql_user or "root",
+                password=mysql_password,
+                host=mysql_host,
+                port=mysql_port,
+                database=mysql_db,
+            ),
+            False,
+            None,
         )
-    return explicit or "mysql+pymysql://root:@127.0.0.1:3306/club_connect"
+    return explicit or "mysql+pymysql://root:@127.0.0.1:3306/club_connect", False, None
 
 
 def _resolve_upload_folder() -> str:
@@ -39,19 +78,32 @@ def _resolve_upload_folder() -> str:
     )
 
 
-def _build_engine_options(db_url) -> dict:
+def _build_engine_options(db_url, url_ssl_enabled: bool = False, url_ssl_ca: str | None = None) -> dict:
     options: dict = {
         "pool_pre_ping": True,
         "pool_recycle": 280,
     }
     if str(db_url).startswith("mysql"):
-        ssl_ca = os.getenv("MYSQL_SSL_CA", "").strip()
-        ssl_enabled = os.getenv("MYSQL_SSL", "").strip().lower() in {"1", "true", "yes"}
+        ssl_ca = os.getenv("MYSQL_SSL_CA", "").strip() or (url_ssl_ca or "")
+        ssl_env = os.getenv("MYSQL_SSL", "").strip().lower()
+        ssl_enabled = url_ssl_enabled or (
+            ssl_env in {"1", "true", "yes", "required", "require", "verify-ca", "verify-full"}
+        )
         if ssl_ca:
-            options["connect_args"] = {"ssl": {"ca": ssl_ca}}
+            if "BEGIN CERTIFICATE" in ssl_ca:
+                pem_text = ssl_ca.replace("\\n", "\n")
+                options["connect_args"] = {"ssl": ssl.create_default_context(cadata=pem_text)}
+            else:
+                options["connect_args"] = {"ssl": {"ca": ssl_ca}}
         elif ssl_enabled:
-            options["connect_args"] = {"ssl": {"ssl": True}}
+            if ssl_env in {"verify-ca", "verify-full"}:
+                options["connect_args"] = {"ssl": ssl.create_default_context()}
+            else:
+                options["connect_args"] = {"ssl": {"check_hostname": False}}
     return options
+
+
+_DB_URI, _URL_SSL_ENABLED, _URL_SSL_CA = _resolve_database_url()
 
 
 class Config:
@@ -61,9 +113,11 @@ class Config:
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=12)
     JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=7)
 
-    SQLALCHEMY_DATABASE_URI = _resolve_database_url()
+    SQLALCHEMY_DATABASE_URI = _DB_URI
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_ENGINE_OPTIONS = _build_engine_options(SQLALCHEMY_DATABASE_URI)
+    SQLALCHEMY_ENGINE_OPTIONS = _build_engine_options(
+        SQLALCHEMY_DATABASE_URI, _URL_SSL_ENABLED, _URL_SSL_CA
+    )
 
     CORS_ORIGINS = [
         origin.strip()

@@ -114,32 +114,31 @@ python -m pytest backend/tests -v
 
 ## Deployment Guide
 
-You can deploy **both Frontend & Backend together in one Vercel project**, or deploy them **separately (Vercel Frontend + Render Backend)**. Both options require a cloud **Managed MySQL** database (e.g., Aiven, Railway, TiDB Cloud, or AWS RDS).
+You can deploy **both Frontend & Backend together in one Vercel project using Vercel Services** (one repository, one deployment, one public domain), or optionally host the backend on Render. Both options require a cloud **Managed MySQL** database (e.g., Aiven, Railway, TiDB Cloud, or AWS RDS).
 
-### Option A: Single Vercel Project (Frontend + Backend Connected on One URL)
-Root `vercel.json`, `api/index.py`, `package.json`, and `requirements.txt` are pre-configured so importing the repository root into **Vercel** deploys both:
+### Option A: Single Vercel Project via Vercel Services (Recommended)
+Root `vercel.json` defines two Vercel Services (`frontend` from `frontend/` using Vite, and `backend` from `backend/` using Flask with `wsgi:app` entrypoint) and routes `/api/*` to Flask and `/*` to the React SPA:
 - **Root Directory**: leave blank (`.`)
-- **Framework Preset**: `Other` (or `Vite`, overridden by `vercel.json`)
+- **Framework Preset**: **`Services`** (under Vercel **Settings → Build and Deployment**)
 - **Environment Variables** in Vercel Project Settings:
-  - `DATABASE_URL` = your cloud MySQL URL (`mysql+pymysql://user:pass@host:port/dbname`)
-  - `MYSQL_SSL=true` (if your cloud MySQL requires SSL)
+  - `DATABASE_URL` = your cloud MySQL URL (`mysql+pymysql://user:pass@host:port/dbname` or `mysql://...`)
+  - `MYSQL_SSL=true` (if your cloud MySQL requires SSL; optionally `MYSQL_SSL_CA` with a file path or PEM certificate)
   - `SECRET_KEY` & `JWT_SECRET_KEY` = strong random secrets
-  - `AUTO_INIT_DB=true` (creates tables and seeds clubs/opportunities automatically on first request)
+  - `AUTO_INIT_DB=true` (creates missing tables and seeds clubs/opportunities automatically on first request without dropping existing data)
   - `MAIL_SERVER=smtp.gmail.com`, `MAIL_PORT=587`, `MAIL_USE_TLS=true`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_DEFAULT_SENDER`
-- Do **not** set `VITE_API_URL` (the frontend automatically calls `/api` on the same Vercel domain).
+- Do **not** set `VITE_API_URL` (the frontend automatically uses `/api` on the same Vercel domain).
 
 ### Option B: Separate Backend (Render) + Frontend (Vercel)
-
 #### 1. Backend Deployment (Render)
 - **Root Directory**: `backend`
 - **Build Command**: `pip install -r requirements.txt`
-- **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2`
+- **Start Command**: `gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 2`
 - **Environment Variables**:
   - `FLASK_ENV=production`
   - `SECRET_KEY` (strong random secret)
   - `JWT_SECRET_KEY` (strong random secret)
   - `DATABASE_URL` (managed MySQL connection string)
-  - `MYSQL_SSL=true` (or `MYSQL_SSL_CA` path)
+  - `MYSQL_SSL=true` (or `MYSQL_SSL_CA`)
   - `AUTO_INIT_DB=true`
   - `CORS_ORIGINS` (your Vercel frontend URL, e.g. `https://your-site.vercel.app`)
 
