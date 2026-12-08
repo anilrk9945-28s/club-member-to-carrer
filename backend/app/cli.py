@@ -225,6 +225,204 @@ DEFAULT_CLUBS = [
 ]
 
 
+def seed_catalog_data() -> tuple[int, int, int]:
+    """Idempotently seed standard campus skills, clubs, positions, and out-of-college opportunities."""
+    skill_map: dict[str, Skill] = {}
+    for s_name, s_cat in DEFAULT_SKILLS:
+        skill = Skill.query.filter(Skill.name.ilike(s_name)).first()
+        if not skill:
+            skill = Skill(name=s_name, slug=slugify(s_name), category=s_cat)
+            db.session.add(skill)
+            db.session.flush()
+        skill_map[s_name] = skill
+
+    created_clubs = 0
+    for club_def in DEFAULT_CLUBS:
+        club = Club.query.filter(Club.name.ilike(club_def["name"])).first()
+        if not club:
+            club = Club(
+                name=club_def["name"],
+                slug=slugify(club_def["name"]),
+                category=club_def["category"],
+                description=club_def["description"],
+                activities=club_def["activities"],
+                interests=club_def["interests"],
+                department_eligibility=club_def["department_eligibility"],
+                academic_eligibility=club_def["academic_eligibility"],
+                meeting_schedule=club_def["meeting_schedule"],
+                expected_hours_per_week=club_def["expected_hours_per_week"],
+                application_deadline=date.today() + timedelta(days=45),
+                status="Open",
+                approval_status="Approved",
+                is_beginner_friendly=club_def["is_beginner_friendly"],
+                experience_level=club_def["experience_level"],
+            )
+            db.session.add(club)
+            db.session.flush()
+            created_clubs += 1
+
+            for req_name, prof, weight, mandatory, resources in club_def["requirements"]:
+                sk = skill_map.get(req_name)
+                if sk:
+                    db.session.add(
+                        ClubRequirement(
+                            club_id=club.id,
+                            skill_id=sk.id,
+                            required_proficiency=prof,
+                            weight_importance=weight,
+                            is_mandatory=mandatory,
+                            learning_resources=resources,
+                        )
+                    )
+
+            for p_title, p_desc, p_skills, p_min, p_slots in club_def["positions"]:
+                db.session.add(
+                    ClubPosition(
+                        club_id=club.id,
+                        title=p_title,
+                        description=p_desc,
+                        required_skills=p_skills,
+                        min_proficiency=p_min,
+                        total_slots=p_slots,
+                        filled_slots=0,
+                        application_deadline=date.today() + timedelta(days=30),
+                        status="Open",
+                        experience_level=p_min,
+                    )
+                )
+
+    old_internal_titles = [
+        "Campus Full-Stack Buildathon",
+        "Applied ML & Data Study Jam",
+        "Inter-Department Athletics & Sports Coaching Camp",
+        "Autonomous Rover & Sensor Integration Clinic",
+        "Annual Cultural Dance & Music Auditions",
+        "Campus Startup Pitch & Product Challenge",
+    ]
+    Opportunity.query.filter(Opportunity.title.in_(old_internal_titles)).delete(
+        synchronize_session=False
+    )
+
+    default_opportunities = [
+        {
+            "title": "National Stage, Set & Craft Design Exhibition",
+            "organizer": "National Council of Spatial & Performing Arts",
+            "category": "Architecture & Stage Design",
+            "eligibility": "Architecture, Design, Crafts & Performing Arts students",
+            "description": "Out-of-college career showcase for architecture and craft students to design modular stages, backdrops, props, and spatial layouts for professional dance troupes and cultural festivals.",
+            "required_skills": ["Architecture", "Design & Crafts", "Stage Design", "Set & Prop Design"],
+            "mode": "Offline",
+            "location": "City Design & Convention Center, Hall 3",
+            "days_until": 16,
+        },
+        {
+            "title": "Inter-University Performing Arts Production & Costume Craft Residency",
+            "organizer": "Metro Cultural & Arts Foundation",
+            "category": "Crafts & Design",
+            "eligibility": "All design, architecture, crafts, and choreography students",
+            "description": "Paid weekend residency pairing craft & architecture designers with regional dancers and theatre directors to build stage crafts, lighting rigs, and costume props.",
+            "required_skills": ["Design & Crafts", "Costume & Stage Styling", "Choreography", "Event Production"],
+            "mode": "Offline",
+            "location": "Regional Arts & Theatre Complex",
+            "days_until": 20,
+        },
+        {
+            "title": "National Full-Stack & Cloud Engineering Hackathon",
+            "organizer": "India Open Tech Alliance",
+            "category": "Hackathons",
+            "eligibility": "All undergraduate & postgraduate students",
+            "description": "External inter-college career hackathon with industry mentors, software engineering internship interviews, and cloud architecture challenges.",
+            "required_skills": ["Python", "React", "SQL", "Git"],
+            "mode": "Hybrid",
+            "location": "City Tech Park & Online",
+            "days_until": 18,
+        },
+        {
+            "title": "Applied AI & Data Science Industry Internship Track",
+            "organizer": "DataForge Labs (External Career Program)",
+            "category": "Internships",
+            "eligibility": "Students with Python, ML, or Data Analysis skills",
+            "description": "Remote and hybrid industry internship mentorship building production machine learning pipelines, data dashboards, and portfolio case studies.",
+            "required_skills": ["Python", "Machine Learning", "Data Analysis", "SQL"],
+            "mode": "Online",
+            "location": "Remote (External Industry Track)",
+            "days_until": 14,
+        },
+        {
+            "title": "Regional Autonomous Robotics & Mechatronics Expo",
+            "organizer": "National Robotics & Hardware Forum",
+            "category": "Technical events",
+            "eligibility": "Engineering, Robotics, Architecture & Hardware students",
+            "description": "Out-of-college robotics & fabrication expo featuring autonomous rovers, embedded telemetry, and 3D CAD prototyping tracks.",
+            "required_skills": ["Robotics", "Arduino & Embedded", "ROS", "3D CAD & Modeling"],
+            "mode": "Offline",
+            "location": "State Engineering Expo Grounds",
+            "days_until": 22,
+        },
+        {
+            "title": "State Inter-University Cultural Dance & Stage Championship",
+            "organizer": "State Youth & Cultural Federation",
+            "category": "Cultural events",
+            "eligibility": "Dancers, Choreographers, Musicians & Stage Designers",
+            "description": "Inter-university performing arts championship outside campus featuring awards for choreography, live music, stage design, and craft production.",
+            "required_skills": ["Choreography", "Vocal Music", "Stage Design", "Team Coordination"],
+            "mode": "Offline",
+            "location": "City Cultural Auditorium",
+            "days_until": 19,
+        },
+        {
+            "title": "State Athletics, Track & Sports Coaching Open Meet",
+            "organizer": "State Amateur Sports Association",
+            "category": "Sports events",
+            "eligibility": "All college athletes and fitness enthusiasts",
+            "description": "External district & state athletic trials, coaching clinics, and inter-college sports recruitment meet.",
+            "required_skills": ["Athletics & Endurance", "Team Coordination"],
+            "mode": "Offline",
+            "location": "Municipal Olympic Stadium",
+            "days_until": 12,
+        },
+        {
+            "title": "Regional Student Founders & Startup Career Summit",
+            "organizer": "VentureBridge Network",
+            "category": "Entrepreneurship competitions",
+            "eligibility": "All college students & aspiring founders",
+            "description": "External startup pitch summit connecting student builders, designers, and engineers with external incubators and seed mentors.",
+            "required_skills": ["Product Strategy", "Public Speaking", "UI/UX Design"],
+            "mode": "Hybrid",
+            "location": "Downtown Innovation Hub & Online",
+            "days_until": 24,
+        },
+    ]
+
+    created_opps = 0
+    for opp_def in default_opportunities:
+        existing_opp = Opportunity.query.filter(
+            Opportunity.title.ilike(opp_def["title"])
+        ).first()
+        if not existing_opp:
+            start_d = date.today() + timedelta(days=opp_def["days_until"])
+            db.session.add(
+                Opportunity(
+                    title=opp_def["title"],
+                    description=opp_def["description"],
+                    organizer=opp_def["organizer"],
+                    category=opp_def["category"],
+                    start_date=start_d,
+                    end_date=start_d + timedelta(days=1),
+                    registration_deadline=start_d - timedelta(days=2),
+                    eligibility=opp_def.get("eligibility", "All college students"),
+                    required_skills=opp_def["required_skills"],
+                    mode=opp_def["mode"],
+                    location=opp_def["location"],
+                    is_approved=True,
+                )
+            )
+            created_opps += 1
+
+    db.session.commit()
+    return len(skill_map), created_clubs, created_opps
+
+
 def register_cli_commands(app):
     @app.cli.command("provision-admin")
     @click.option("--email", default=None, help="Admin email address")
@@ -266,199 +464,7 @@ def register_cli_commands(app):
     @with_appcontext
     def seed_catalog():
         """Idempotently seed standard campus skills, clubs, and open positions."""
-        skill_map: dict[str, Skill] = {}
-        for s_name, s_cat in DEFAULT_SKILLS:
-            skill = Skill.query.filter(Skill.name.ilike(s_name)).first()
-            if not skill:
-                skill = Skill(name=s_name, slug=slugify(s_name), category=s_cat)
-                db.session.add(skill)
-                db.session.flush()
-            skill_map[s_name] = skill
-
-        created_clubs = 0
-        for club_def in DEFAULT_CLUBS:
-            club = Club.query.filter(Club.name.ilike(club_def["name"])).first()
-            if not club:
-                club = Club(
-                    name=club_def["name"],
-                    slug=slugify(club_def["name"]),
-                    category=club_def["category"],
-                    description=club_def["description"],
-                    activities=club_def["activities"],
-                    interests=club_def["interests"],
-                    department_eligibility=club_def["department_eligibility"],
-                    academic_eligibility=club_def["academic_eligibility"],
-                    meeting_schedule=club_def["meeting_schedule"],
-                    expected_hours_per_week=club_def["expected_hours_per_week"],
-                    application_deadline=date.today() + timedelta(days=45),
-                    status="Open",
-                    approval_status="Approved",
-                    is_beginner_friendly=club_def["is_beginner_friendly"],
-                    experience_level=club_def["experience_level"],
-                )
-                db.session.add(club)
-                db.session.flush()
-                created_clubs += 1
-
-                for req_name, prof, weight, mandatory, resources in club_def["requirements"]:
-                    sk = skill_map.get(req_name)
-                    if sk:
-                        db.session.add(
-                            ClubRequirement(
-                                club_id=club.id,
-                                skill_id=sk.id,
-                                required_proficiency=prof,
-                                weight_importance=weight,
-                                is_mandatory=mandatory,
-                                learning_resources=resources,
-                            )
-                        )
-
-                for p_title, p_desc, p_skills, p_min, p_slots in club_def["positions"]:
-                    db.session.add(
-                        ClubPosition(
-                            club_id=club.id,
-                            title=p_title,
-                            description=p_desc,
-                            required_skills=p_skills,
-                            min_proficiency=p_min,
-                            total_slots=p_slots,
-                            filled_slots=0,
-                            application_deadline=date.today() + timedelta(days=30),
-                            status="Open",
-                            experience_level=p_min,
-                        )
-                    )
-
-        old_internal_titles = [
-            "Campus Full-Stack Buildathon",
-            "Applied ML & Data Study Jam",
-            "Inter-Department Athletics & Sports Coaching Camp",
-            "Autonomous Rover & Sensor Integration Clinic",
-            "Annual Cultural Dance & Music Auditions",
-            "Campus Startup Pitch & Product Challenge",
-        ]
-        Opportunity.query.filter(Opportunity.title.in_(old_internal_titles)).delete(
-            synchronize_session=False
-        )
-
-        default_opportunities = [
-            {
-                "title": "National Stage, Set & Craft Design Exhibition",
-                "organizer": "National Council of Spatial & Performing Arts",
-                "category": "Architecture & Stage Design",
-                "eligibility": "Architecture, Design, Crafts & Performing Arts students",
-                "description": "Out-of-college career showcase for architecture and craft students to design modular stages, backdrops, props, and spatial layouts for professional dance troupes and cultural festivals.",
-                "required_skills": ["Architecture", "Design & Crafts", "Stage Design", "Set & Prop Design"],
-                "mode": "Offline",
-                "location": "City Design & Convention Center, Hall 3",
-                "days_until": 16,
-            },
-            {
-                "title": "Inter-University Performing Arts Production & Costume Craft Residency",
-                "organizer": "Metro Cultural & Arts Foundation",
-                "category": "Crafts & Design",
-                "eligibility": "All design, architecture, crafts, and choreography students",
-                "description": "Paid weekend residency pairing craft & architecture designers with regional dancers and theatre directors to build stage crafts, lighting rigs, and costume props.",
-                "required_skills": ["Design & Crafts", "Costume & Stage Styling", "Choreography", "Event Production"],
-                "mode": "Offline",
-                "location": "Regional Arts & Theatre Complex",
-                "days_until": 20,
-            },
-            {
-                "title": "National Full-Stack & Cloud Engineering Hackathon",
-                "organizer": "India Open Tech Alliance",
-                "category": "Hackathons",
-                "eligibility": "All undergraduate & postgraduate students",
-                "description": "External inter-college career hackathon with industry mentors, software engineering internship interviews, and cloud architecture challenges.",
-                "required_skills": ["Python", "React", "SQL", "Git"],
-                "mode": "Hybrid",
-                "location": "City Tech Park & Online",
-                "days_until": 18,
-            },
-            {
-                "title": "Applied AI & Data Science Industry Internship Track",
-                "organizer": "DataForge Labs (External Career Program)",
-                "category": "Internships",
-                "eligibility": "Students with Python, ML, or Data Analysis skills",
-                "description": "Remote and hybrid industry internship mentorship building production machine learning pipelines, data dashboards, and portfolio case studies.",
-                "required_skills": ["Python", "Machine Learning", "Data Analysis", "SQL"],
-                "mode": "Online",
-                "location": "Remote (External Industry Track)",
-                "days_until": 14,
-            },
-            {
-                "title": "Regional Autonomous Robotics & Mechatronics Expo",
-                "organizer": "National Robotics & Hardware Forum",
-                "category": "Technical events",
-                "eligibility": "Engineering, Robotics, Architecture & Hardware students",
-                "description": "Out-of-college robotics & fabrication expo featuring autonomous rovers, embedded telemetry, and 3D CAD prototyping tracks.",
-                "required_skills": ["Robotics", "Arduino & Embedded", "ROS", "3D CAD & Modeling"],
-                "mode": "Offline",
-                "location": "State Engineering Expo Grounds",
-                "days_until": 22,
-            },
-            {
-                "title": "State Inter-University Cultural Dance & Stage Championship",
-                "organizer": "State Youth & Cultural Federation",
-                "category": "Cultural events",
-                "eligibility": "Dancers, Choreographers, Musicians & Stage Designers",
-                "description": "Inter-university performing arts championship outside campus featuring awards for choreography, live music, stage design, and craft production.",
-                "required_skills": ["Choreography", "Vocal Music", "Stage Design", "Team Coordination"],
-                "mode": "Offline",
-                "location": "City Cultural Auditorium",
-                "days_until": 19,
-            },
-            {
-                "title": "State Athletics, Track & Sports Coaching Open Meet",
-                "organizer": "State Amateur Sports Association",
-                "category": "Sports events",
-                "eligibility": "All college athletes and fitness enthusiasts",
-                "description": "External district & state athletic trials, coaching clinics, and inter-college sports recruitment meet.",
-                "required_skills": ["Athletics & Endurance", "Team Coordination"],
-                "mode": "Offline",
-                "location": "Municipal Olympic Stadium",
-                "days_until": 12,
-            },
-            {
-                "title": "Regional Student Founders & Startup Career Summit",
-                "organizer": "VentureBridge Network",
-                "category": "Entrepreneurship competitions",
-                "eligibility": "All college students & aspiring founders",
-                "description": "External startup pitch summit connecting student builders, designers, and engineers with external incubators and seed mentors.",
-                "required_skills": ["Product Strategy", "Public Speaking", "UI/UX Design"],
-                "mode": "Hybrid",
-                "location": "Downtown Innovation Hub & Online",
-                "days_until": 24,
-            },
-        ]
-
-        created_opps = 0
-        for opp_def in default_opportunities:
-            existing_opp = Opportunity.query.filter(
-                Opportunity.title.ilike(opp_def["title"])
-            ).first()
-            if not existing_opp:
-                start_d = date.today() + timedelta(days=opp_def["days_until"])
-                db.session.add(
-                    Opportunity(
-                        title=opp_def["title"],
-                        description=opp_def["description"],
-                        organizer=opp_def["organizer"],
-                        category=opp_def["category"],
-                        start_date=start_d,
-                        end_date=start_d + timedelta(days=1),
-                        registration_deadline=start_d - timedelta(days=2),
-                        eligibility=opp_def.get("eligibility", "All college students"),
-                        required_skills=opp_def["required_skills"],
-                        mode=opp_def["mode"],
-                        location=opp_def["location"],
-                        is_approved=True,
-                    )
-                )
-                created_opps += 1
-
-        db.session.commit()
+        skills_count, created_clubs, created_opps = seed_catalog_data()
         click.echo(
-            f"Catalog seeded: {len(skill_map)} skills verified, {created_clubs} clubs added, {created_opps} opportunities added."
+            f"Catalog seeded: {skills_count} skills verified, {created_clubs} clubs added, {created_opps} opportunities added."
         )

@@ -1,4 +1,6 @@
 import os
+import re
+import tempfile
 from flask import Flask, jsonify
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from config import Config
@@ -11,14 +13,23 @@ def create_app(config_class=Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
 
-    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+    try:
+        os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+    except OSError:
+        fallback_dir = os.path.join(tempfile.gettempdir(), "club_connect_uploads")
+        os.makedirs(fallback_dir, exist_ok=True)
+        app.config["UPLOAD_FOLDER"] = fallback_dir
 
     db.init_app(app)
     migrate.init_app(app, db)
     jwt.init_app(app)
+
+    origins: list = list(app.config.get("CORS_ORIGINS", []))
+    if app.config.get("ALLOW_VERCEL_PREVIEWS", True):
+        origins.append(re.compile(r"^https://.*\.vercel\.app$"))
     cors.init_app(
         app,
-        resources={r"/api/*": {"origins": app.config.get("CORS_ORIGINS", ["*"])}},
+        resources={r"/api/*": {"origins": origins or ["*"]}},
         supports_credentials=True,
     )
 
@@ -58,9 +69,19 @@ def create_app(config_class=Config) -> Flask:
             }
         ), 200
 
-    from app.cli import register_cli_commands
+    from app.cli import register_cli_commands, seed_catalog_data
 
     register_cli_commands(app)
+
+    @app.before_request
+    def _auto_init_database_once():
+        if app.config.get("AUTO_INIT_DB") and not app.extensions.get("cc_db_initialized"):
+            try:
+                db.create_all()
+                seed_catalog_data()
+                app.extensions["cc_db_initialized"] = True
+            except Exception:
+                pass
 
     @app.errorhandler(RequestEntityTooLarge)
     def handle_file_too_large(_err):

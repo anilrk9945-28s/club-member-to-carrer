@@ -1,4 +1,5 @@
 import os
+import tempfile
 from datetime import timedelta
 from dotenv import load_dotenv
 from sqlalchemy.engine import URL
@@ -10,6 +11,8 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 def _resolve_database_url() -> str | URL:
     explicit = os.getenv("DATABASE_URL", "").strip()
     if explicit and "your_password" not in explicit:
+        if explicit.startswith("mysql://"):
+            explicit = "mysql+pymysql://" + explicit[len("mysql://") :]
         return explicit
     mysql_user = os.getenv("MYSQL_USER", "").strip()
     mysql_password = os.getenv("MYSQL_PASSWORD", "")
@@ -28,6 +31,14 @@ def _resolve_database_url() -> str | URL:
     return explicit or "mysql+pymysql://root:@127.0.0.1:3306/club_connect"
 
 
+def _resolve_upload_folder() -> str:
+    if os.getenv("VERCEL"):
+        return os.path.join(tempfile.gettempdir(), "club_connect_uploads")
+    return os.path.abspath(
+        os.path.join(BASE_DIR, os.getenv("UPLOAD_FOLDER", "uploads/certificates"))
+    )
+
+
 def _build_engine_options(db_url) -> dict:
     options: dict = {
         "pool_pre_ping": True,
@@ -35,8 +46,11 @@ def _build_engine_options(db_url) -> dict:
     }
     if str(db_url).startswith("mysql"):
         ssl_ca = os.getenv("MYSQL_SSL_CA", "").strip()
+        ssl_enabled = os.getenv("MYSQL_SSL", "").strip().lower() in {"1", "true", "yes"}
         if ssl_ca:
             options["connect_args"] = {"ssl": {"ca": ssl_ca}}
+        elif ssl_enabled:
+            options["connect_args"] = {"ssl": {"ssl": True}}
     return options
 
 
@@ -59,10 +73,14 @@ class Config:
         ).split(",")
         if origin.strip()
     ]
+    ALLOW_VERCEL_PREVIEWS = os.getenv("ALLOW_VERCEL_PREVIEWS", "true").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    AUTO_INIT_DB = os.getenv("AUTO_INIT_DB", "false").strip().lower() in {"1", "true", "yes"}
 
-    UPLOAD_FOLDER = os.path.abspath(
-        os.path.join(BASE_DIR, os.getenv("UPLOAD_FOLDER", "uploads/certificates"))
-    )
+    UPLOAD_FOLDER = _resolve_upload_folder()
     MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH_MB", "5")) * 1024 * 1024
     ALLOWED_CERTIFICATE_EXTENSIONS = {"pdf", "jpg", "jpeg", "png"}
 

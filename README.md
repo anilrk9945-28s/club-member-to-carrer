@@ -114,11 +114,23 @@ python -m pytest backend/tests -v
 
 ## Deployment Guide
 
-### Managed MySQL Database
-1. Provision a managed MySQL 8.0 database (e.g., Railway, Aiven, DigitalOcean, or AWS RDS).
-2. Download the SSL CA certificate if required and set `DATABASE_URL` + `MYSQL_SSL_CA` in your backend environment variables.
+You can deploy **both Frontend & Backend together in one Vercel project**, or deploy them **separately (Vercel Frontend + Render Backend)**. Both options require a cloud **Managed MySQL** database (e.g., Aiven, Railway, TiDB Cloud, or AWS RDS).
 
-### Backend Deployment (Render)
+### Option A: Single Vercel Project (Frontend + Backend Connected on One URL)
+Root `vercel.json`, `api/index.py`, `package.json`, and `requirements.txt` are pre-configured so importing the repository root into **Vercel** deploys both:
+- **Root Directory**: leave blank (`.`)
+- **Framework Preset**: `Other` (or `Vite`, overridden by `vercel.json`)
+- **Environment Variables** in Vercel Project Settings:
+  - `DATABASE_URL` = your cloud MySQL URL (`mysql+pymysql://user:pass@host:port/dbname`)
+  - `MYSQL_SSL=true` (if your cloud MySQL requires SSL)
+  - `SECRET_KEY` & `JWT_SECRET_KEY` = strong random secrets
+  - `AUTO_INIT_DB=true` (creates tables and seeds clubs/opportunities automatically on first request)
+  - `MAIL_SERVER=smtp.gmail.com`, `MAIL_PORT=587`, `MAIL_USE_TLS=true`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_DEFAULT_SENDER`
+- Do **not** set `VITE_API_URL` (the frontend automatically calls `/api` on the same Vercel domain).
+
+### Option B: Separate Backend (Render) + Frontend (Vercel)
+
+#### 1. Backend Deployment (Render)
 - **Root Directory**: `backend`
 - **Build Command**: `pip install -r requirements.txt`
 - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2`
@@ -127,14 +139,11 @@ python -m pytest backend/tests -v
   - `SECRET_KEY` (strong random secret)
   - `JWT_SECRET_KEY` (strong random secret)
   - `DATABASE_URL` (managed MySQL connection string)
-  - `MYSQL_SSL_CA` (optional path if SSL CA is required)
-  - `CORS_ORIGINS` (your Vercel frontend URL, e.g. `https://club-connect.vercel.app`)
-- After first deploy, run migrations and provision your admin via Render Shell:
-  - `flask db upgrade`
-  - `flask seed-catalog`
-  - `flask provision-admin`
+  - `MYSQL_SSL=true` (or `MYSQL_SSL_CA` path)
+  - `AUTO_INIT_DB=true`
+  - `CORS_ORIGINS` (your Vercel frontend URL, e.g. `https://your-site.vercel.app`)
 
-### Frontend Deployment (Vercel)
+#### 2. Frontend Deployment (Vercel)
 - **Root Directory**: `frontend`
 - **Build Command**: `npm run build`
 - **Output Directory**: `dist`
