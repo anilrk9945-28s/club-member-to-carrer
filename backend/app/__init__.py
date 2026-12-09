@@ -2,11 +2,13 @@ import os
 import re
 import tempfile
 from flask import Flask, jsonify
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from config import Config
 from app.extensions import cors, db, jwt, migrate
 from app.models import RevokedToken
 from app.routes import register_blueprints
+from app.utils.errors import db_error_response
 
 
 def create_app(config_class=Config) -> Flask:
@@ -87,6 +89,11 @@ def create_app(config_class=Config) -> Flask:
     def handle_file_too_large(_err):
         max_mb = app.config.get("MAX_CONTENT_LENGTH", 5 * 1024 * 1024) // (1024 * 1024)
         return jsonify({"error": f"Uploaded file exceeds the {max_mb}MB limit."}), 413
+
+    @app.errorhandler(SQLAlchemyError)
+    def handle_sqlalchemy_error(err: SQLAlchemyError):
+        db.session.rollback()
+        return db_error_response(err)
 
     @app.errorhandler(HTTPException)
     def handle_http_exception(err: HTTPException):

@@ -14,27 +14,10 @@ from app.middleware.rate_limit import rate_limit
 from app.models import LoginHistory, RevokedToken, StudentProfile, User
 from app.services.audit_service import log_audit
 from app.services.email_service import send_email
+from app.utils.errors import db_error_response
 from app.utils.validators import normalize_email
 
 auth_bp = Blueprint("auth", __name__)
-
-
-def _db_unavailable_response(exc: SQLAlchemyError):
-    if not current_app.config.get("DATABASE_CONFIGURED"):
-        return jsonify(
-            {
-                "error": (
-                    "Cloud database is not configured yet. In Vercel Dashboard, connect a database under "
-                    "Storage (e.g. Neon) OR add your cloud MySQL DATABASE_URL in Settings -> Environment Variables, then Redeploy."
-                )
-            }
-        ), 503
-    orig = str(getattr(exc, "orig", exc)).split("Background on this error")[0].strip()
-    return jsonify(
-        {
-            "error": f"Database connection or schema error ({orig[:180]}). Ensure AUTO_INIT_DB=true and valid MySQL credentials."
-        }
-    ), 503
 
 
 def _serialize_user_with_profile(user: User) -> dict:
@@ -110,7 +93,7 @@ def register():
         db.session.commit()
     except SQLAlchemyError as exc:
         db.session.rollback()
-        return _db_unavailable_response(exc)
+        return db_error_response(exc)
     except Exception:
         db.session.rollback()
         return jsonify({"error": "Registration failed due to a server error"}), 500
@@ -153,7 +136,7 @@ def login():
     try:
         user = User.query.filter_by(email=email).first()
     except SQLAlchemyError as exc:
-        return _db_unavailable_response(exc)
+        return db_error_response(exc)
     if not user or not user.check_password(password):
         return jsonify({"error": "Invalid email or password"}), 401
 
