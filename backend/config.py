@@ -5,6 +5,7 @@ from datetime import timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from dotenv import load_dotenv
 from sqlalchemy.engine import URL
+from sqlalchemy.pool import NullPool
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
@@ -36,8 +37,8 @@ def _split_database_url_and_ssl(raw_url: str) -> tuple[str, bool, str | None]:
         elif norm_key == "ssl":
             if norm_val not in {"", "0", "false", "no", "disabled", "off"}:
                 url_ssl_enabled = True
-        elif norm_key == "channel_binding":
-            # pg8000 does not accept channel_binding as a connect kwarg
+        elif norm_key in {"channel_binding", "pgbouncer", "supa"}:
+            # pg8000 rejects pooler query parameters like pgbouncer=true / supa=base-pooler.x
             continue
         elif norm_key in {"ssl_ca", "sslca"}:
             if value.strip():
@@ -59,11 +60,14 @@ def _clean_env(name: str, default: str = "") -> str:
     return val
 
 
-def _resolve_database_url() -> tuple[str | URL, bool, str | None, bool]:
+def _resolve_database_url() -> tuple[str | URL, bool, str | None, bool, bool]:
     explicit = (
         _clean_env("DATABASE_URL")
+        or _clean_env("SUPABASE_DB_URL")
+        or _clean_env("SUPABASE_POSTGRES_URL")
         or _clean_env("POSTGRES_URL")
         or _clean_env("POSTGRES_PRISMA_URL")
+        or _clean_env("POSTGRES_URL_NON_POOLING")
     )
     if not explicit:
         for env_key in sorted(os.environ):
@@ -73,8 +77,32 @@ def _resolve_database_url() -> tuple[str | URL, bool, str | None, bool]:
                     explicit = candidate
                     break
     if explicit and "your_password" not in explicit:
+        uses_pooler = ("pooler.supabase" in explicit) or ("pgbouncer=" in explicit) or (":6543/" in explicit)
         cleaned, ssl_on, ssl_ca = _split_database_url_and_ssl(explicit)
-        return cleaned, ssl_on, ssl_ca, True
+        return cleaned, ssl_on, ssl_ca, True, uses_pooler
+
+    pg_host = _clean_env("POSTGRES_HOST")
+    pg_user = _clean_env("POSTGRES_USER")
+    pg_password = os.getenv("POSTGRES_PASSWORD", "")
+    pg_db = _clean_env("POSTGRES_DATABASE", "postgres") or "postgres"
+    pg_port = int(_clean_env("POSTGRES_PORT", "5432") or "5432")
+    if pg_host or pg_user:
+        uses_pooler = ("pooler.supabase" in pg_host) or (pg_port == 6543)
+        return (
+            URL.create(
+                drivername="postgresql+pg8000",
+                username=pg_user or "postgres",
+                password=pg_password,
+                host=pg_host or "127.0.0.1",
+                port=pg_port,
+                database=pg_db,
+            ),
+            "supabase" in pg_host or "neon.tech" in pg_host,
+            None,
+            True,
+            uses_pooler,
+        )
+
     mysql_user = _clean_env("MYSQL_USER")
     mysql_password = os.getenv("MYSQL_PASSWORD", "")
     mysql_host = _clean_env("MYSQL_HOST", "127.0.0.1") or "127.0.0.1"
@@ -93,8 +121,9 @@ def _resolve_database_url() -> tuple[str | URL, bool, str | None, bool]:
             False,
             None,
             True,
+            False,
         )
-    return explicit or "mysql+pymysql://root:@127.0.0.1:3306/club_connect", False, None, False
+    return explicit or "mysql+pymysql://root:@127.0.0.1:3306/club_connect", False, None, False, False
 
 
 def _resolve_upload_folder() -> str:
@@ -105,12 +134,21 @@ def _resolve_upload_folder() -> str:
     )
 
 
-def _build_engine_options(db_url, url_ssl_enabled: bool = False, url_ssl_ca: str | None = None) -> dict:
-    options: dict = {
-        "pool_pre_ping": True,
-        "pool_recycle": 280,
-    }
-    if str(db_url).startswith("mysql"):
+def _build_engine_options(
+    db_url,
+    url_ssl_enabled: bool = False,
+    url_ssl_ca: str | None = None,
+    uses_pooler: bool = False,
+) -> dict:
+    db_str = str(db_url)
+    if db_str.startswith("postgresql") and (uses_pooler or os.getenv("VERCEL")):
+        options: dict = {"poolclass": NullPool}
+    else:
+        options = {
+            "pool_pre_ping": True,
+            "pool_recycle": 280,
+        }
+    if db_str.startswith("mysql"):
         ssl_ca = os.getenv("MYSQL_SSL_CA", "").strip() or (url_ssl_ca or "")
         ssl_env = os.getenv("MYSQL_SSL", "").strip().lower()
         ssl_enabled = url_ssl_enabled or (
@@ -127,14 +165,31 @@ def _build_engine_options(db_url, url_ssl_enabled: bool = False, url_ssl_ca: str
                 options["connect_args"] = {"ssl": ssl.create_default_context()}
             else:
                 options["connect_args"] = {"ssl": {"check_hostname": False}}
-    elif str(db_url).startswith("postgresql+pg8000"):
-        ssl_env = os.getenv("MYSQL_SSL", "").strip().lower()
-        if url_ssl_enabled or ssl_env in {"1", "true", "yes", "required", "require"}:
-            options["connect_args"] = {"ssl_context": ssl.create_default_context()}
+    elif db_str.startswith("postgresql+pg8000"):
+        ssl_ca = os.getenv("POSTGRES_SSL_CA", "").strip() or os.getenv("MYSQL_SSL_CA", "").strip() or (url_ssl_ca or "")
+        ssl_env = (os.getenv("POSTGRES_SSL", "") or os.getenv("MYSQL_SSL", "")).strip().lower()
+        is_managed_pg = ("supabase" in db_str) or ("neon.tech" in db_str)
+        ssl_enabled = url_ssl_enabled or is_managed_pg or (
+            ssl_env in {"1", "true", "yes", "required", "require", "verify-ca", "verify-full"}
+        )
+        if ssl_ca:
+            if "BEGIN CERTIFICATE" in ssl_ca:
+                pem_text = ssl_ca.replace("\\n", "\n")
+                options["connect_args"] = {"ssl_context": ssl.create_default_context(cadata=pem_text)}
+            else:
+                options["connect_args"] = {"ssl_context": ssl.create_default_context(cafile=ssl_ca)}
+        elif ssl_enabled:
+            if ssl_env in {"verify-ca", "verify-full"}:
+                options["connect_args"] = {"ssl_context": ssl.create_default_context()}
+            else:
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                options["connect_args"] = {"ssl_context": ctx}
     return options
 
 
-_DB_URI, _URL_SSL_ENABLED, _URL_SSL_CA, _DB_CONFIGURED = _resolve_database_url()
+_DB_URI, _URL_SSL_ENABLED, _URL_SSL_CA, _DB_CONFIGURED, _USES_POOLER = _resolve_database_url()
 
 
 class Config:
@@ -148,7 +203,7 @@ class Config:
     SQLALCHEMY_DATABASE_URI = _DB_URI
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = _build_engine_options(
-        SQLALCHEMY_DATABASE_URI, _URL_SSL_ENABLED, _URL_SSL_CA
+        SQLALCHEMY_DATABASE_URI, _URL_SSL_ENABLED, _URL_SSL_CA, _USES_POOLER
     )
 
     CORS_ORIGINS = [

@@ -656,6 +656,15 @@ def test_database_url_ssl_normalization_and_wsgi_entrypoint(monkeypatch):
     pg_opts = _build_engine_options(pg_clean, pg_ssl, None)
     assert "ssl_context" in pg_opts["connect_args"]
 
+    supa_clean, supa_ssl, _ = _split_database_url_and_ssl(
+        "postgres://postgres.projref:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=require&supa=base-pooler.x&pgbouncer=true"
+    )
+    assert supa_clean == "postgresql+pg8000://postgres.projref:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres"
+    assert supa_ssl is True
+    supa_opts = _build_engine_options(supa_clean, supa_ssl, None, uses_pooler=True)
+    assert "ssl_context" in supa_opts["connect_args"]
+    assert supa_opts["poolclass"].__name__ == "NullPool"
+
     assert wsgi.app is not None
     wsgi_client = wsgi.app.test_client()
     docs_res = wsgi_client.get("/api/docs")
